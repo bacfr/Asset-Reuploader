@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -101,7 +102,7 @@ func newRouter(c *roblox.Client) http.Handler {
 			return
 		}
 
-		if CompatiblePluginVersion != "" && req.PluginVersion != CompatiblePluginVersion {
+		if CompatiblePluginVersion != "" && strings.TrimSpace(req.PluginVersion) != strings.TrimSpace(CompatiblePluginVersion) {
 			w.WriteHeader(http.StatusConflict)
 			return
 		}

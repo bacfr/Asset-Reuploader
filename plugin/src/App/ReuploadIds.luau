@@ -9,7 +9,7 @@ local MarketplaceService = game:GetService("MarketplaceService")
 local ScriptEditorService = game:GetService("ScriptEditorService")
 local HttpService = game:GetService("HttpService")
 
-local currentVersion = script.Parent.Parent.Parent.Version.Value
+local currentVersion = string.match(script.Parent.Parent.Parent.Version.Value, "^%s*(.-)%s*$") or ""
 local busy = false
 
 type ProductInfo = {

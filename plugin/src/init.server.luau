@@ -8,8 +8,7 @@ if not RunService:IsEdit() then
 	return
 end
 
-local currentVersion = script.Parent.Version.Value
-local topbarTitle = "Bacfr Asset Reuploader 1.7.2"
+local currentVersion = string.match(script.Parent.Version.Value, "^%s*(.-)%s*$") or ""
 
 local toolbar = plugin:CreateToolbar("Asset Reuploader")
 local widget = plugin:CreateDockWidgetPluginGui(
@@ -21,7 +20,7 @@ local toggleButton = toolbar:CreateButton("Toggle Gui", "Toggle gui visibility",
 toggleButton.Click:Connect(function() widget.Enabled = not widget.Enabled end)
 
 widget:GetPropertyChangedSignal("Enabled"):Connect(function() toggleButton:SetActive(widget.Enabled) end)
-widget.Title = `Bacfr 1.7.2`
+widget.Title = `Bacfr {currentVersion}`
 
 if plugin:GetSetting("Port") == nil then
 	plugin:SetSetting("Port", 38073)
