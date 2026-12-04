@@ -21,7 +21,7 @@ local toggleButton = toolbar:CreateButton("Toggle Gui", "Toggle gui visibility",
 toggleButton.Click:Connect(function() widget.Enabled = not widget.Enabled end)
 
 widget:GetPropertyChangedSignal("Enabled"):Connect(function() toggleButton:SetActive(widget.Enabled) end)
-widget.Title = `Bacfr 1.7.2`
+widget.Title = `Bacfr 1.8`
 
 if plugin:GetSetting("Port") == nil then
 	plugin:SetSetting("Port", 38073)
