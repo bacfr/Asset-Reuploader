@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/kartFr/Asset-Reuploader/internal/app/assets"
@@ -23,6 +25,11 @@ func getOutputFileName(reuploadType string) string {
 }
 
 func serve(c *roblox.Client) error {
+	return http.ListenAndServe(":"+port, newRouter(c))
+}
+
+func newRouter(c *roblox.Client) http.Handler {
+	var stateMu sync.Mutex
 	var exportedJSONName string
 	var exportJSON bool
 	var busy bool
@@ -30,6 +37,8 @@ func serve(c *roblox.Client) error {
 
 	respHistory := make([]response.ResponseItem, 0)
 	resp := response.New(func(i response.ResponseItem) {
+		stateMu.Lock()
+		defer stateMu.Unlock()
 		if exportJSON {
 			respHistory = append(respHistory, i)
 
@@ -44,7 +53,10 @@ func serve(c *roblox.Client) error {
 		}
 	})
 
-	http.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		stateMu.Lock()
+		defer stateMu.Unlock()
 		w.WriteHeader(http.StatusOK)
 		if resp.Len() == 0 && !busy {
 			if !finished {
@@ -62,21 +74,28 @@ func serve(c *roblox.Client) error {
 			return
 		}
 
-		if err := resp.EncodeJSON(json.NewEncoder(w)); err != nil {
-			log.Fatal(err)
-		} else {
-			resp.Clear()
+		// Even with two full-width int64 values per item, 8000 results fit
+		// comfortably within a 512 KiB response.
+		if err := resp.EncodeChunk(json.NewEncoder(w), 8000); err != nil {
+			color.Error.Println(err)
 		}
 	})
 
-	http.HandleFunc("POST /reupload", func(w http.ResponseWriter, r *http.Request) {
+	startReuploadRequest := func(w http.ResponseWriter, r *http.Request) {
+		stateMu.Lock()
+		defer stateMu.Unlock()
 		if busy || !finished {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
 
 		var req request.RawRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxUploadSize))
+		if err != nil {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
+		if err := json.Unmarshal(data, &req); err != nil {
 			color.Error.Println(err)
 			w.WriteHeader(http.StatusInternalServerError)
 			return
@@ -109,9 +128,10 @@ func serve(c *roblox.Client) error {
 		go func() {
 			start := time.Now()
 			err := startReupload()
+			stateMu.Lock()
+			defer stateMu.Unlock()
 			busy = false
 			if err != nil {
-				finished = true
 				color.Error.Println("Failed to start reuploading: ", err)
 				return
 			}
@@ -122,7 +142,13 @@ func serve(c *roblox.Client) error {
 		}()
 
 		w.WriteHeader(http.StatusOK)
-	})
+	}
+	mux.HandleFunc("POST /reupload", startReuploadRequest)
+	uploads := &chunkUploads{startReupload: startReuploadRequest}
+	mux.HandleFunc("POST /reupload/chunks/start", uploads.start)
+	mux.HandleFunc("POST /reupload/chunks/part", uploads.part)
+	mux.HandleFunc("POST /reupload/chunks/commit", uploads.commit)
+	mux.HandleFunc("POST /reupload/chunks/abort", uploads.abort)
 
-	return http.ListenAndServe(":"+port, nil)
+	return mux
 }

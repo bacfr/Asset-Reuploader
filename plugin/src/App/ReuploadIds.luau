@@ -154,7 +154,7 @@ return function(plugin: Plugin, ui: UiLibrary.Ui, filterOptions: AssetIdFilter.F
         exportJson = plugin:GetSetting("ExportJSON")
     }
     
-    local success, statusCode = connection:Send("/reupload", HttpService:JSONEncode(request))
+    local success, statusCode = connection:SendReupload(HttpService:JSONEncode(request))
     if not success then
         local message: string = (StatusCodes :: any)[statusCode] or ("Unable to send data to localhost.\n" .. statusCode)
         ui:Notify("Notification", message)

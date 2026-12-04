@@ -34,7 +34,7 @@ var ErrUnauthorized = errors.New("authentication required to access asset")
 
 func MoveValueToTop[T comparable](arr *atomicarray.AtomicArray[T], value T) {
 	arr.Update(func(currentArray []T) []T {
-		if currentArray[0] == value {
+		if len(currentArray) == 0 || currentArray[0] == value {
 			return nil
 		}
 
@@ -42,6 +42,7 @@ func MoveValueToTop[T comparable](arr *atomicarray.AtomicArray[T], value T) {
 			if v != value {
 				continue
 			}
+			currentArray = append([]T(nil), currentArray...)
 			if i == 1 {
 				currentArray[0], currentArray[1] = currentArray[1], currentArray[0]
 				return currentArray
@@ -291,7 +292,7 @@ func Reupload(ctx *context.Context, r *request.Request) {
 
 				for _, assetLocation := range locations {
 					errs := assetLocation.Errors
-					if errs == nil {
+					if len(errs) == 0 {
 						continue
 					}
 					if errs[0].Message == "Authentication required to access Asset." {
@@ -311,6 +312,7 @@ func Reupload(ctx *context.Context, r *request.Request) {
 		placeCache, err := getCreatorPlaceCache(creatorID, creatorType)
 		if err != nil {
 			newBatchError(len(creatorAssets), "Failed to get creator places", err)
+			return
 		}
 
 		assetInfoMap := make(map[int64]*develop.AssetInfo)
@@ -322,12 +324,17 @@ func Reupload(ctx *context.Context, r *request.Request) {
 		body := assetutils.NewBatchBodyFromIDs(ids)
 
 		var uploadWG sync.WaitGroup
-		var assetLocations []*assetdelivery.AssetLocation
+		defer uploadWG.Wait()
+		lastLocationErrorByAssetID := make(map[int64]string)
 		for _, placeID := range placeCache.Load() {
-			assetLocations, err = getAssetLocations(body, placeID)
+			assetLocations, err := getAssetLocations(body, placeID)
 			if err != nil {
-				newBatchError(len(body), "Failed to get asset locations", err)
-				return
+				continue
+			}
+			for i, location := range assetLocations {
+				if len(location.Locations) == 0 && len(location.Errors) > 0 {
+					lastLocationErrorByAssetID[body[i].AssetID] = location.Errors[0].Message
+				}
 			}
 
 			var hadSuccess bool
@@ -351,19 +358,13 @@ func Reupload(ctx *context.Context, r *request.Request) {
 			}
 		}
 
-		var index int
-		for _, assetLocation := range assetLocations {
-			if len(assetLocation.Locations) != 0 {
-				continue
+		for _, pending := range body {
+			message := lastLocationErrorByAssetID[pending.AssetID]
+			if message == "" {
+				message = "no download URL from any place"
 			}
-			assetID := body[index].AssetID
-			index++
-
-			assetInfo := assetInfoMap[assetID]
-			newUploadError("Failed to get asset location", assetInfo, assetLocation.Errors[0].Message)
+			newUploadError("Failed to get asset location", assetInfoMap[pending.AssetID], message)
 		}
-
-		uploadWG.Wait()
 	}
 
 	batchProcess := func(wg *sync.WaitGroup, res assetutils.AssetsInfoResult, batchSize int) {
@@ -391,6 +392,7 @@ func Reupload(ctx *context.Context, r *request.Request) {
 		assetLocations, err := getAssetLocations(body, currentPlaceID)
 		if err != nil {
 			newBatchError(filteredInfoLength, "Failed to get asset locations to see permissions", err)
+			return
 		}
 
 		unownedAssets := make([]*develop.AssetInfo, 0)

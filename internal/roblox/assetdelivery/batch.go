@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -88,12 +89,16 @@ func NewBatchHandler(c *roblox.Client, body []*AssetRequestItem, placeID ...int6
 		placeIDValue = placeID[0]
 	}
 
-	req, err := newBatchRequest(body, placeIDValue)
+	_, err := newBatchRequest(body, placeIDValue)
 	if err != nil {
 		return func() ([]*AssetLocation, error) { return nil, nil }, err
 	}
 
 	return func() ([]*AssetLocation, error) {
+		req, err := newBatchRequest(body, placeIDValue)
+		if err != nil {
+			return nil, err
+		}
 		req.AddCookie(&http.Cookie{
 			Name:  ".ROBLOSECURITY",
 			Value: c.Cookie,
@@ -110,7 +115,17 @@ func NewBatchHandler(c *roblox.Client, body []*AssetRequestItem, placeID ...int6
 		}
 
 		var locations []*AssetLocation
-		json.NewDecoder(resp.Body).Decode(&locations)
+		if err := json.NewDecoder(resp.Body).Decode(&locations); err != nil {
+			return nil, err
+		}
+		if len(locations) != len(body) {
+			return nil, fmt.Errorf("asset delivery returned %d results for %d assets", len(locations), len(body))
+		}
+		for _, location := range locations {
+			if location == nil {
+				return nil, errors.New("asset delivery returned an empty result")
+			}
+		}
 		return locations, nil
 	}, nil
 }

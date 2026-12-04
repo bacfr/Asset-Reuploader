@@ -158,7 +158,7 @@ func Reupload(ctx *context.Context, r *request.Request) {
 
 				for _, assetLocation := range locations {
 					errs := assetLocation.Errors
-					if errs == nil {
+					if len(errs) == 0 {
 						continue
 					}
 					if errs[0].Message == "Authentication required to access Asset." {
@@ -180,8 +180,13 @@ func Reupload(ctx *context.Context, r *request.Request) {
 		for i, assetInfo := range filteredInfo {
 			locationInfo := assetLocations[i]
 
-			if errors := locationInfo.Errors; errors != nil {
+			if errors := locationInfo.Errors; len(errors) > 0 {
 				newUploadError("Failed to get asset location for", assetInfo, errors[0].Message)
+				uploadWG.Done()
+				continue
+			}
+			if len(locationInfo.Locations) == 0 {
+				newUploadError("Failed to get asset location for", assetInfo, "no download URL returned")
 				uploadWG.Done()
 				continue
 			}
