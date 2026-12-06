@@ -120,24 +120,56 @@ return function(plugin: Plugin, ui: UiLibrary.Ui, filterOptions: AssetIdFilter.F
         return
     end
 
+    -- Animation results may arrive in several polls. Apply them together to
+    -- prevent an uploaded ID from being replaced again by a later result.
+    local animationResults: { [number]: number } = {}
+    local conflictingResults: { [number]: boolean } = {}
+    local function applyAnimationResults()
+        local pairs = {}
+        for oldId, newId in animationResults do
+            if not conflictingResults[oldId] then
+                table.insert(pairs, { oldId = oldId, newId = newId })
+            end
+        end
+        if #pairs > 0 then AssetIdFilter.replaceIds(filteredIds, pairs) end
+        table.clear(animationResults)
+    end
+
     local function onDataRecieved(data: string)
         local success, result = pcall(HttpService.JSONDecode, HttpService, data)
         if not success then
             if data ~= "done" then return end
             
+            if assetType == "Animation" then applyAnimationResults() end
             ui:Notify("Notification", "Finished reuploading all ids.")
             busy = false
             connection:Destroy()
             return
         end
 
-        if #(result :: any) == 0 then return end
-        AssetIdFilter.replaceIds(filteredIds, result :: any)
-        warn(`Replaced {#(result :: any)} ids`)
+        if type(result) ~= "table" or #result == 0 then return end
+        if assetType == "Animation" then
+            for _, pair in result :: any do
+                if type(pair) ~= "table" then continue end
+                local oldId, newId = pair.oldId, pair.newId
+                if type(oldId) ~= "number" or type(newId) ~= "number"
+                    or not filteredIds[oldId] or newId <= 0 or newId % 1 ~= 0 then continue end
+                if animationResults[oldId] and animationResults[oldId] ~= newId then
+                    conflictingResults[oldId] = true
+                    warn(`Conflicting results for animation {oldId}; leaving it unchanged`)
+                else
+                    animationResults[oldId] = newId
+                end
+            end
+        else
+            AssetIdFilter.replaceIds(filteredIds, result :: any)
+            warn(`Replaced {#(result :: any)} ids`)
+        end
     end
 
     connection.onDataRecieved = onDataRecieved
     connection.onDisconnect = function()
+        if assetType == "Animation" then applyAnimationResults() end
         ui:Notify("Notification", "Disconnected from localhost. (Try reconnecting)")
         busy = false
     end

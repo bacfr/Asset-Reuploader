@@ -19,26 +19,24 @@ local function replaceFullNumberToken(s: string, oldId: number, newId: number): 
 	return string.gsub(s, `%f[%d]{oldId}%f[%D]`, tostring(newId))
 end
 
--- Optimized: Do string replacements on smaller chunks to avoid freezing
-local function setScriptIds(scriptInstance: LuaSourceContainer, idsToChange: { IdPair })
-    local source = scriptInstance.Source
-    if not source then
-        warn(scriptInstance, "has nil source")
-        return
-    end
-
-    -- Batch process replacements more efficiently
+-- Replace all mapped tokens in one pass so a newly inserted ID is never
+-- mistaken for another original ID in the same source or value.
+local function replaceNumberTokens(source: string, idsToChange: { IdPair }): string
+    local replacements: { [string]: string } = {}
     for _, idPair in idsToChange do
-        local oldId = idPair.oldId
-        local newId = idPair.newId
-        source = string.gsub(source, `%f[%d]{oldId}%f[%D]`, tostring(newId))
+        replacements[tostring(idPair.oldId)] = tostring(idPair.newId)
     end
+    return (string.gsub(source, "%d+", function(token)
+        return replacements[token] or token
+    end))
+end
 
-    if #source > 200_000 then
-        ScriptEditorService:UpdateSourceAsync(scriptInstance, function() return source end)
-    else
-        scriptInstance.Source = source
-    end
+local function setScriptIds(scriptInstance: LuaSourceContainer, idsToChange: { IdPair })
+    -- The callback receives the current editor buffer, including edits made
+    -- since discovery or while the upload was in progress.
+    ScriptEditorService:UpdateSourceAsync(scriptInstance, function(source)
+        return replaceNumberTokens(source, idsToChange)
+    end)
 end
 
 local function setAnimationId(animation: Animation, oldId: number, newId: number)
@@ -49,16 +47,16 @@ local function setSoundId(sound: Sound, oldId: number, newId: number)
     sound.SoundId = replaceFullNumberToken(sound.SoundId, oldId, newId)
 end
 
-local function setNumberValueId(numValue: NumberValue | IntValue, _: number, newId: number)
-    numValue.Value = newId
+local function setNumberValueId(numValue: NumberValue | IntValue, oldId: number, newId: number)
+    if numValue.Value == oldId then numValue.Value = newId end
 end
 
-local function setStringValueIds(strValue: StringValue, oldId: number, newId: number)
-    strValue.Value = replaceFullNumberToken(strValue.Value, oldId, newId)
+local function setStringValueIds(strValue: StringValue, idsToChange: { IdPair })
+    strValue.Value = replaceNumberTokens(strValue.Value, idsToChange)
 end
 
-local function setCharacterMesh(characterMesh: CharacterMesh, _: number, newId: number)
-    characterMesh.MeshId = newId
+local function setCharacterMesh(characterMesh: CharacterMesh, oldId: number, newId: number)
+    if characterMesh.MeshId == oldId then characterMesh.MeshId = newId end
 end
 
 local function transferAttributes(oldInstance: Instance, newInstance: Instance)
@@ -147,7 +145,6 @@ local instanceIdSetters = {
 
     NumberValue = setNumberValueId,
     IntValue = setNumberValueId,
-    StringValue = setStringValueIds,
 
     CharacterMesh = setCharacterMesh,
     MeshPart = setMeshPart,
@@ -156,7 +153,7 @@ local instanceIdSetters = {
 
 return function(filteredIds: { [number]: { Instance } }, idsToChange: { IdPair })
     local waitGroup = WaitGroup.new()
-    local scriptIdChanges = {}
+    local textIdChanges: { [Instance]: { IdPair } } = {}
 
     for _, idPair in idsToChange do
         local oldId = idPair.oldId
@@ -166,9 +163,9 @@ return function(filteredIds: { [number]: { Instance } }, idsToChange: { IdPair }
         if not instanceArray then continue end
 
         for _, instance in instanceArray do
-            if instance:IsA("LuaSourceContainer") then
-                if not scriptIdChanges[instance] then scriptIdChanges[instance] = {} end
-                table.insert(scriptIdChanges[instance], idPair)
+            if instance:IsA("LuaSourceContainer") or instance:IsA("StringValue") then
+                if not textIdChanges[instance] then textIdChanges[instance] = {} end
+                table.insert(textIdChanges[instance], idPair)
                 continue
             end
 
@@ -176,24 +173,24 @@ return function(filteredIds: { [number]: { Instance } }, idsToChange: { IdPair }
             local setInstanceId = instanceIdSetters[className]
             if not setInstanceId then error(`{className} is not supported`) end
 
-            -- Use task.delay to prevent lag spikes
             waitGroup:Add(function()
-                task.delay(0, function()
-                    local success, result = pcall(setInstanceId :: any, instance, oldId, newId)
-                    if not success then warn("Failed to change", instance, `{oldId} to {newId}:`, result) end
-                end)
+                local success, result = pcall(setInstanceId :: any, instance, oldId, newId)
+                if not success then warn("Failed to change", instance, `{oldId} to {newId}:`, result) end
             end)
         end
     end
 
-    for instance, idPairs in scriptIdChanges do
+    for instance, idPairs in textIdChanges do
         waitGroup:Add(function()
-            -- Stagger script updates to prevent freezing
-            task.delay(0, function()
-                local success, result = pcall(setScriptIds, instance, idPairs)
-                if not success then warn("Failed to bulk change", instance, result) end
+            local success, result = pcall(function()
+                if instance:IsA("LuaSourceContainer") then
+                    setScriptIds(instance, idPairs)
+                elseif instance:IsA("StringValue") then
+                    setStringValueIds(instance, idPairs)
+                end
             end)
-        end)  
+            if not success then warn("Failed to bulk change", instance, result) end
+        end)
     end
 
     waitGroup:Wait()

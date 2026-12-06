@@ -20,7 +20,7 @@ local function checkConnectionStatus(self: Connection)
     end
 
     if self.onDataRecieved then self.onDataRecieved(data :: string) end
-    self._thread = task.delay(1, checkConnectionStatus, self)
+    if not self._destroyed then self._thread = task.delay(1, checkConnectionStatus, self) end
 end
 
 local function Send(self: Connection, path: string, JSON: string): (boolean, string)
@@ -29,14 +29,17 @@ local function Send(self: Connection, path: string, JSON: string): (boolean, str
 end
 
 local function Destroy(self: Connection)
-    coroutine.yield(self._thread)
-    coroutine.close(self._thread)
-    table.clear(self :: any)
+    if self._destroyed then return end
+    self._destroyed = true
+    if self._thread and self._thread ~= coroutine.running() then
+        task.cancel(self._thread)
+    end
 end
 
 type Connection = {
     _port: number,
     _thread: thread,
+    _destroyed: boolean,
 
 	onDisconnect: () -> ()?,
 	onDataRecieved: (data: string) -> ()?,
@@ -51,6 +54,7 @@ function Connection.new(port: number): (Connection?, string?)
 	
     local self; self = {
         _port = port,
+        _destroyed = false,
 
         Send = Send,
         Destroy = Destroy,
