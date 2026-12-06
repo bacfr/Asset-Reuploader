@@ -54,7 +54,7 @@ func newUploadAudioRequest(name string, data *bytes.Buffer, groupID ...int64) (*
 	var buffer bytes.Buffer
 	encoder := base64.NewEncoder(base64.StdEncoding, &buffer)
 	size := int64(data.Len())
-	if _, err := io.Copy(encoder, data); err != nil {
+	if _, err := io.Copy(encoder, bytes.NewReader(data.Bytes())); err != nil {
 		return nil, err
 	}
 	if err := encoder.Close(); err != nil {
@@ -86,12 +86,13 @@ func newUploadAudioRequest(name string, data *bytes.Buffer, groupID ...int64) (*
 }
 
 func NewUploadAudioHandler(c *roblox.Client, name string, data *bytes.Buffer, groupID ...int64) (func() (*publishAudioResponse, error), error) {
-	req, err := newUploadAudioRequest(name, data, groupID...)
-	if err != nil {
-		return func() (*publishAudioResponse, error) { return nil, nil }, err
-	}
+	currentName := name
 
 	return func() (*publishAudioResponse, error) {
+		req, err := newUploadAudioRequest(currentName, data, groupID...)
+		if err != nil {
+			return nil, err
+		}
 		req.AddCookie(&http.Cookie{
 			Name:  ".ROBLOSECURITY",
 			Value: c.Cookie,
@@ -105,25 +106,28 @@ func NewUploadAudioHandler(c *roblox.Client, name string, data *bytes.Buffer, gr
 		defer resp.Body.Close()
 
 		var response publishAudioResponse
-		json.NewDecoder(resp.Body).Decode(&response)
+		decodeErr := json.NewDecoder(resp.Body).Decode(&response)
 
 		switch resp.StatusCode {
 		case http.StatusOK:
+			if decodeErr != nil {
+				return nil, decodeErr
+			}
 			return &response, nil
 		case http.StatusBadRequest:
-			if response.Errors == nil {
+			if len(response.Errors) == 0 {
 				return nil, errors.New(resp.Status)
 			}
 
 			message := response.Errors[0].Message
 			if message == "Audio name or description is moderated." {
-				req, _ = newUploadAudioRequest("[Censored]", data, groupID...)
+				currentName = "[Censored]"
 				return nil, UploadAudioErrors.ErrModerated
 			}
 
 			return nil, errors.New(message)
 		case http.StatusUnauthorized:
-			if response.Errors == nil {
+			if len(response.Errors) == 0 {
 				return nil, errors.New(resp.Status)
 			}
 
@@ -137,7 +141,7 @@ func NewUploadAudioHandler(c *roblox.Client, name string, data *bytes.Buffer, gr
 			c.SetToken(resp.Header.Get("x-csrf-token"))
 			return nil, UploadAudioErrors.ErrTokenInvalid
 		case http.StatusTooManyRequests:
-			if response.Errors == nil {
+			if len(response.Errors) == 0 {
 				return nil, errors.New(resp.Status)
 			}
 
@@ -148,7 +152,7 @@ func NewUploadAudioHandler(c *roblox.Client, name string, data *bytes.Buffer, gr
 
 			return nil, errors.New(message)
 		default:
-			if response.Errors == nil {
+			if len(response.Errors) == 0 {
 				return nil, errors.New(resp.Status)
 			}
 

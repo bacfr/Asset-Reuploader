@@ -90,18 +90,24 @@ def reupload_harness():
     local testConnection = {}
     function testConnection.new()
         currentConnection = {destroyed = false}
-        function currentConnection:Send() return true, "" end
+        function currentConnection:SendReupload(data)
+            assert(data == "encoded request")
+            return true, ""
+        end
         function currentConnection:Destroy() self.destroyed = true end
         return currentConnection
     end
-    local script = {Parent = {Parent = {Parent = {Version = {Value = "1"}}}}}
+    local script = {Parent = {Parent = {Parent = {Version = {Value = " 1.8\\n"}}}}}
     local Enum = {CreatorType = {Group = "Group"}}
     local Instance = {}
     function Instance.new() return {Destroy = function() end} end
     local services = {
         ScriptEditorService = {UpdateSourceAsync = function() end},
         MarketplaceService = {},
-        HttpService = {JSONEncode = function() return "" end},
+        HttpService = {JSONEncode = function(_, request)
+            assert(request.pluginVersion == "1.8")
+            return "encoded request"
+        end},
     }
     function services.HttpService:JSONDecode(data)
         if data == "first" then return {{oldId=1234567,newId=2345678}} end
@@ -156,13 +162,28 @@ function task.cancel(thread) coroutine.close(thread) end
 local responses = {"initial", "done"}
 local HttpService = {}
 function HttpService:GetAsync() return table.remove(responses, 1) end
-function HttpService:PostAsync() return "ok" end
+local posts = {}
+function HttpService:PostAsync(url, body)
+    local route = url:match("http://localhost:1234(.*)")
+    table.insert(posts, {route = route, body = body})
+    if route == "/reupload/chunks/start" then return "upload-id" end
+    return "ok"
+end
 local game = {}
 function game:GetService() return HttpService end
 local Connection = (function()
 ''' + source + r'''
 end)()
 local connection = Connection.new(1234)
+local chunkSize = 512 * 1024
+local payload = string.rep("a", chunkSize) .. "last chunk"
+assert(connection:SendReupload(payload))
+assert(#posts == 4)
+assert(posts[1].route == "/reupload/chunks/start" and posts[1].body == tostring(#payload))
+assert(posts[2].route == "/reupload/chunks/part?id=upload-id&index=0")
+assert(posts[3].route == "/reupload/chunks/part?id=upload-id&index=1")
+assert(#posts[2].body == chunkSize and posts[2].body .. posts[3].body == payload)
+assert(posts[4].route == "/reupload/chunks/commit?id=upload-id")
 connection.onDataRecieved = function(data)
     assert(data == "done")
     connection:Destroy()

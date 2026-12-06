@@ -6,7 +6,8 @@ local Theme = require("./UiLibrary/Theme")
 local Tip = require("./UiLibrary/Tip")
 
 local asset = script.Assets.MainFrame
-local TOPBAR_TITLE = "Bacfr Asset Reuploader 1.7.2"
+local currentVersion = string.match(script.Parent.Parent.Version.Value, "^%s*(.-)%s*$") or ""
+local TOPBAR_TITLE = `Bacfr Asset Reuploader {currentVersion}`
 
 type ThemeManager = typeof(Theme)
 

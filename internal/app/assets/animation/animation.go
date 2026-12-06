@@ -27,6 +27,7 @@ import (
 
 const assetTypeID int32 = 24
 const animationUploadRetryTries = 5
+
 // SmoothQueue: even start spacing + concurrency cap (respect Roblox limits, don’t exceed).
 const animationStartsPerMinute = 420
 const animationMaxConcurrentUploads = 24
@@ -37,6 +38,7 @@ const animationSuccessDrainPause = 1500 * time.Millisecond
 
 // When Retry-After is missing on 429 (rare); server hint via ide.RateLimitError otherwise.
 const animationRateLimitMinBackoff = 800 * time.Millisecond
+
 // Extra wait + pacer chill after any 429 (Retry-After is often a floor; API still hot).
 const animationPost429ExtraWait = 1800 * time.Millisecond
 const animationPost429Chill = 1100 * time.Millisecond
@@ -48,7 +50,7 @@ var ErrUnauthorized = errors.New("authentication required to access asset")
 
 func MoveValueToTop[T comparable](arr *atomicarray.AtomicArray[T], value T) {
 	arr.Update(func(currentArray []T) []T {
-		if currentArray[0] == value {
+		if len(currentArray) == 0 || currentArray[0] == value {
 			return nil
 		}
 
@@ -56,6 +58,7 @@ func MoveValueToTop[T comparable](arr *atomicarray.AtomicArray[T], value T) {
 			if v != value {
 				continue
 			}
+			currentArray = append([]T(nil), currentArray...)
 			if i == 1 {
 				currentArray[0], currentArray[1] = currentArray[1], currentArray[0]
 				return currentArray
@@ -309,29 +312,29 @@ func Reupload(ctx *context.Context, r *request.Request) {
 	getAssetLocations := func(body []*assetdelivery.AssetRequestItem, placeID int64) ([]*assetdelivery.AssetLocation, error) {
 		runGetLocations := func(handler func() ([]*assetdelivery.AssetLocation, error)) ([]*assetdelivery.AssetLocation, error) {
 			return retry.Do(
-			retry.NewOptions(retry.Tries(3)),
-			func(try int) ([]*assetdelivery.AssetLocation, error) {
-				pauseController.WaitIfPaused()
+				retry.NewOptions(retry.Tries(3)),
+				func(try int) ([]*assetdelivery.AssetLocation, error) {
+					pauseController.WaitIfPaused()
 
-				locations, err := handler()
-				if err != nil {
-					return locations, &retry.ContinueRetry{Err: err}
-				}
-
-				for _, assetLocation := range locations {
-					errs := assetLocation.Errors
-					if errs == nil {
-						continue
+					locations, err := handler()
+					if err != nil {
+						return locations, &retry.ContinueRetry{Err: err}
 					}
-					if errs[0].Message == "Authentication required to access Asset." {
-						clientutils.GetNewCookie(ctx, r, "cookie expired")
-						return locations, &retry.ContinueRetry{Err: ErrUnauthorized}
-					}
-				}
 
-				return locations, nil
-			},
-		)
+					for _, assetLocation := range locations {
+						errs := assetLocation.Errors
+						if len(errs) == 0 {
+							continue
+						}
+						if errs[0].Message == "Authentication required to access Asset." {
+							clientutils.GetNewCookie(ctx, r, "cookie expired")
+							return locations, &retry.ContinueRetry{Err: ErrUnauthorized}
+						}
+					}
+
+					return locations, nil
+				},
+			)
 		}
 
 		handlerWithPlace, err := assetdelivery.NewBatchHandler(client, body, placeID)

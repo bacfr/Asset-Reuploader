@@ -30,7 +30,9 @@ func GetRequest(c *roblox.Client, url string) (*bytes.Buffer, error) {
 			}
 
 			var buffer bytes.Buffer
-			io.Copy(&buffer, resp.Body)
+			if _, err := io.Copy(&buffer, resp.Body); err != nil {
+				return nil, &retry.ContinueRetry{Err: err}
+			}
 			return &buffer, nil
 		},
 	)

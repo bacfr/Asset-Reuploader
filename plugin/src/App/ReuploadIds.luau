@@ -9,7 +9,7 @@ local MarketplaceService = game:GetService("MarketplaceService")
 local ScriptEditorService = game:GetService("ScriptEditorService")
 local HttpService = game:GetService("HttpService")
 
-local currentVersion = script.Parent.Parent.Parent.Version.Value
+local currentVersion = string.match(script.Parent.Parent.Parent.Version.Value, "^%s*(.-)%s*$") or ""
 local busy = false
 
 type ProductInfo = {
@@ -186,7 +186,7 @@ return function(plugin: Plugin, ui: UiLibrary.Ui, filterOptions: AssetIdFilter.F
         exportJson = plugin:GetSetting("ExportJSON")
     }
     
-    local success, statusCode = connection:Send("/reupload", HttpService:JSONEncode(request))
+    local success, statusCode = connection:SendReupload(HttpService:JSONEncode(request))
     if not success then
         local message: string = (StatusCodes :: any)[statusCode] or ("Unable to send data to localhost.\n" .. statusCode)
         ui:Notify("Notification", message)

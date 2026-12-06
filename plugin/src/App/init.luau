@@ -5,7 +5,7 @@ local PLUGIN_ID = "rbxassetid://89096096219225"
 
 local UiLibrary = require("./UiLibrary")
 
-local currentVersion = script.Parent.Parent.Version.Value
+local currentVersion = string.match(script.Parent.Parent.Version.Value, "^%s*(.-)%s*$") or ""
 local tabOrder = {
     "Animation",
     "Sound",
@@ -21,7 +21,7 @@ local function getLatestVersion(): string
 	if not success then return currentVersion end
 	
 	local latestPlugin = (objects :: any)[1]
-	local latestVersion = latestPlugin.Version.Value
+	local latestVersion = string.match(latestPlugin.Version.Value, "^%s*(.-)%s*$") or ""
 	latestPlugin:Destroy()
 
     return latestVersion
