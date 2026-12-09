@@ -77,7 +77,7 @@ def replacement_harness():
 
 
 def reupload_harness():
-    s=Path('plugin/src/App/ReuploadIds.luau').read_text()
+    s=Path('plugin/src/App/ReuploadIds.luau').read_text().replace('local findExplicitIds = require("./AssetIdFilter/FindExplicitIds")', 'local findExplicitIds = function() return filtered end')
     s=s.replace('local AssetIdFilter = require("./AssetIdFilter")','local AssetIdFilter = testFilter').replace('local Connection = require("./Connection")','local Connection = testConnection').replace('local retry = require("./Retry")','local retry = function() return false end').replace('local StatusCodes = require("./StatusCodes")','local StatusCodes = {}').replace('local UiLibrary = require("../UiLibrary")','local UiLibrary = {}')
     h='''
     local writes = {}
@@ -95,6 +95,7 @@ def reupload_harness():
             return true, ""
         end
         function currentConnection:Destroy() self.destroyed = true end
+        function currentConnection:StartPolling() end
         return currentConnection
     end
     local script = {Parent = {Parent = {Parent = {Version = {Value = " 1.8\\n"}}}}}
@@ -143,9 +144,39 @@ def reupload_harness():
     currentConnection.onDisconnect()
     assert(#writes == 1 and #writes[1] == 1)
     assert(writes[1][1].oldId == 2345678 and writes[1][1].newId == 3456789)
-    print("animation result handling passed")
+    writes = {}
+    reupload(plugin, ui, {Instances = {}}, "GamePass", nil, {1234567, 2345678})
+    currentConnection.onDataRecieved("first")
+    currentConnection.onDataRecieved("second")
+    assert(#writes == 0, "pass results applied before completion")
+    currentConnection.onDataRecieved("done")
+    assert(#writes == 1 and #writes[1] == 2)
+    print("animation and game pass result handling passed")
     '''
     return h
+
+
+def gamepass_scan_harness():
+    source = Path("plugin/src/App/AssetIdFilter/FindExplicitIds.luau").read_text()
+    return r'''
+local scan = (function()
+''' + source + r'''
+end)()
+local function item(class, value)
+    local object = { ClassName = class, Value = value, Source = value }
+    function object:IsA(kind)
+        return self.ClassName == kind or (kind == "LuaSourceContainer" and self.ClassName == "Script")
+    end
+    return object
+end
+local script = item("Script", "x=123; y=1234; z=123; other=234")
+local value = item("IntValue",123)
+local text = item("StringValue", "123 and 234")
+local result = scan({script, value, text}, {123, 1234})
+assert(#result[123] == 3 and #result[1234] == 1)
+assert(result[234] == nil)
+print("game pass scan passed")
+'''
 
 
 def connection_harness():
@@ -159,9 +190,22 @@ function task.delay(_, callback, arg)
     return thread
 end
 function task.cancel(thread) coroutine.close(thread) end
-local responses = {"initial", "done"}
+local gets = {}
 local HttpService = {}
-function HttpService:GetAsync() return table.remove(responses, 1) end
+function HttpService:GetAsync(url)
+    local cursor = url:match("&cursor=(%d+)")
+    table.insert(gets, cursor or "legacy")
+    if #gets == 1 then error("temporary network failure") end
+    return if cursor == "0" then "page" else "done"
+end
+function HttpService:JSONDecode(data)
+    if data == "page" then return {items = {{oldId=123,newId=456}}, cursor = 1} end
+    return {items = {}, cursor = 1, state = "done"}
+end
+function HttpService:JSONEncode(items)
+    assert(#items == 1 and items[1].newId == 456)
+    return "items"
+end
 local posts = {}
 function HttpService:PostAsync(url, body)
     local route = url:match("http://localhost:1234(.*)")
@@ -184,15 +228,19 @@ assert(posts[2].route == "/reupload/chunks/part?id=upload-id&index=0")
 assert(posts[3].route == "/reupload/chunks/part?id=upload-id&index=1")
 assert(#posts[2].body == chunkSize and posts[2].body .. posts[3].body == payload)
 assert(posts[4].route == "/reupload/chunks/commit?id=upload-id")
+local consumed = {}
 connection.onDataRecieved = function(data)
-    assert(data == "done")
-    connection:Destroy()
+    table.insert(consumed, data)
+    if data == "done" then connection:Destroy() end
 end
-local running = table.remove(queue, 1)
-local ok, err = coroutine.resume(running)
-assert(ok, tostring(err))
-assert(coroutine.status(running) == "dead")
-assert(#queue == 0, "destroyed connection rescheduled polling")
+connection:StartPolling(string.rep("a", 32))
+while #queue > 0 do
+    local running = table.remove(queue, 1)
+    local ok, err = coroutine.resume(running)
+    assert(ok, tostring(err))
+end
+assert(table.concat(gets, ",") == "0,0,1", "cursor must advance only on successful polls")
+assert(table.concat(consumed, ",") == "items,done")
 connection:Destroy()
 print("connection cleanup passed")
 '''
@@ -204,7 +252,7 @@ if __name__ == "__main__":
     import os
     os.chdir(ROOT)
     with tempfile.TemporaryDirectory() as directory:
-        for name, source in (("replacement", replacement_harness()), ("reupload", reupload_harness()), ("connection", connection_harness())):
+        for name, source in (("replacement", replacement_harness()), ("reupload", reupload_harness()), ("connection", connection_harness()), ("gamepass_scan", gamepass_scan_harness())):
             path = Path(directory) / f"{name}.luau"
             path.write_text(source)
             subprocess.run([sys.argv[1], str(path)], check=True)

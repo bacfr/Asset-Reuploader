@@ -3,6 +3,7 @@ package context
 import (
 	"github.com/kartFr/Asset-Reuploader/internal/app/response"
 	"github.com/kartFr/Asset-Reuploader/internal/roblox"
+	"github.com/kartFr/Asset-Reuploader/internal/taskqueue"
 )
 
 type Context struct {
@@ -10,6 +11,9 @@ type Context struct {
 	Logger          *logger
 	PauseController *pauseController
 	Response        *response.Response
+	Animations      AnimationUploads
+	AnimationQueue  *taskqueue.SmoothQueue[int64]
+	AnimationRate   *taskqueue.AdaptiveRate
 }
 
 func New(c *roblox.Client, resp *response.Response) *Context {

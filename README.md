@@ -29,7 +29,39 @@ Join the [discord](https://discord.gg/XTEtUqPTat) and interact with the communit
 - Audio (paid, join discord)
 - Meshes (paid)
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:6c9e3e92ffdebbcda725e75752dab7a37e39fcdcf9ac9bb718301d4c80485f51 -->
+
+### Game passes
+
+In the GamePass tab, add the original pass IDs and select **Recreate and replace**. <!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:f64caef48deb364744d911da1fe3a1ee71b1f27c0f96317b5f10c4e20e6eeb8e -->
+
+For each selected ID found in scripts, string values, or numeric values, the companion creates a new pass in the current published experience and replaces the matching numbers. IDs with no references are skipped.
+
+<!-- /coderabbit-ai-generated:v1 --> Review those references first: the same number may also be used for another purpose.
+
+New passes copy the name, description, and available icon thumbnail. They start off sale; configure their price and sales settings in Creator Hub. Purchases of the original pass do not transfer to the new pass. If creation reports an unknown outcome, check Creator Hub before retrying to avoid duplicates. Use a plugin and companion built from the same version.
+
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:2f2bb04892e4d7b5dbedef11973903866917e05a98ce543ff48863e5cef3daac -->
+
+### Upload dashboard
+
+With the companion running, open **http://localhost:38073/ui** (use your configured port if different). The dashboard shows the asset type, current batch, progress, replacement count, and recent activity. Start uploads in Roblox Studio as usual.
+
+Large requests keep the existing 512 KiB transport chunks and 64 MiB request limit. The companion processes up to 5,000 IDs per batch. Identical animation files share one upload within a run, and animation pacing slows down on Roblox rate limits. Studio retries temporary polling failures and acknowledges each received page. Animation and game pass results are applied together so one replacement cannot overwrite another.
+
+Use the plugin and companion from the same build to get retryable result delivery. The dashboard and companion listen only on the local computer.
+
 ## Contributing
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ALL contributions are welcome. Feel free to make a pull/fork at any time. Please read the [contribution guide](https://github.com/kartFr/Asset-Reuploader/blob/main/CONTRIBUTING.md).
 

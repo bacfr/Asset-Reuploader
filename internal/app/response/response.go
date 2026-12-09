@@ -62,3 +62,17 @@ func (r *Response) Len() int {
 	defer r.mutex.RUnlock()
 	return len(r.cache)
 }
+
+// PeekChunk serves an independent copy so appends can't change an in-flight page.
+func (r *Response) PeekChunk(limit int) []ResponseItem {
+	r.mutex.RLock()
+	defer r.mutex.RUnlock()
+	return append([]ResponseItem{}, r.cache[:min(limit, len(r.cache))]...)
+}
+
+// Discard acknowledges items that the client has already received.
+func (r *Response) Discard(n int) {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	r.cache = r.cache[n:]
+}

@@ -153,6 +153,16 @@ local instanceIdSetters = {
 
 return function(filteredIds: { [number]: { Instance } }, idsToChange: { IdPair })
     local waitGroup = WaitGroup.new()
+    local scheduled = 0
+    local deadline = os.clock() + 0.006
+    local function yieldIfNeeded()
+        if scheduled >= 32 or os.clock() >= deadline then
+            waitGroup:Wait()
+            task.wait()
+            scheduled = 0
+            deadline = os.clock() + 0.006
+        end
+    end
     local textIdChanges: { [Instance]: { IdPair } } = {}
 
     for _, idPair in idsToChange do
@@ -163,6 +173,7 @@ return function(filteredIds: { [number]: { Instance } }, idsToChange: { IdPair }
         if not instanceArray then continue end
 
         for _, instance in instanceArray do
+            yieldIfNeeded()
             if instance:IsA("LuaSourceContainer") or instance:IsA("StringValue") then
                 if not textIdChanges[instance] then textIdChanges[instance] = {} end
                 table.insert(textIdChanges[instance], idPair)
@@ -173,6 +184,7 @@ return function(filteredIds: { [number]: { Instance } }, idsToChange: { IdPair }
             local setInstanceId = instanceIdSetters[className]
             if not setInstanceId then error(`{className} is not supported`) end
 
+            scheduled += 1
             waitGroup:Add(function()
                 local success, result = pcall(setInstanceId :: any, instance, oldId, newId)
                 if not success then warn("Failed to change", instance, `{oldId} to {newId}:`, result) end
@@ -181,6 +193,8 @@ return function(filteredIds: { [number]: { Instance } }, idsToChange: { IdPair }
     end
 
     for instance, idPairs in textIdChanges do
+        yieldIfNeeded()
+        scheduled += 1
         waitGroup:Add(function()
             local success, result = pcall(function()
                 if instance:IsA("LuaSourceContainer") then

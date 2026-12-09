@@ -35,6 +35,15 @@ func (p *UniformPacer) Wait() {
 	p.next = now.Add(p.gap)
 }
 
+func (p *UniformPacer) setGap(gap time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if gap > p.gap && !p.next.IsZero() {
+		p.next = p.next.Add(gap - p.gap)
+	}
+	p.gap = gap
+}
+
 // AddChill pushes the next allowed Wait time forward after a rate limit response.
 func (p *UniformPacer) AddChill(d time.Duration) {
 	if d <= 0 {
@@ -53,8 +62,8 @@ func (p *UniformPacer) AddChill(d time.Duration) {
 func (p *UniformPacer) Decrement() {}
 
 // SmoothQueue runs tasks with:
-//   1) at most maxConcurrent goroutines inside the task function at once, and
-//   2) at least (time.Minute / startsPerMinute) between consecutive task starts.
+//  1. at most maxConcurrent goroutines inside the task function at once, and
+//  2. at least (time.Minute / startsPerMinute) between consecutive task starts.
 //
 // This avoids both fixed-window edge bursts and huge stacks of concurrent operation
 // polls that trigger Roblox 429 on the assets API.

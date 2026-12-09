@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/kartFr/Asset-Reuploader/internal/app/assets/animation"
+	"github.com/kartFr/Asset-Reuploader/internal/app/assets/gamepass"
 	"github.com/kartFr/Asset-Reuploader/internal/app/assets/mesh"
 	"github.com/kartFr/Asset-Reuploader/internal/app/assets/shared/clientutils"
 	"github.com/kartFr/Asset-Reuploader/internal/app/assets/shared/permissions"
@@ -18,11 +19,12 @@ import (
 
 var assetModules = map[string]func(ctx *context.Context, r *request.Request){
 	"Animation": animation.Reupload,
+	"GamePass":  gamepass.Reupload,
 	"Mesh":      mesh.Reupload,
 	"Sound":     sound.Reupload,
 }
 
-func NewReuploadHandlerWithType(assetType string, c *roblox.Client, r *request.RawRequest, resp *response.Response) (func() error, error) {
+func NewReuploadHandlerWithType(assetType string, c *roblox.Client, r *request.RawRequest, resp *response.Response, onBatch func(int, int)) (func() error, error) {
 	reupload, exists := assetModules[assetType]
 	if !exists {
 		return func() error { return nil }, errors.New(assetType + " module does not exist")
@@ -47,7 +49,7 @@ func NewReuploadHandlerWithType(assetType string, c *roblox.Client, r *request.R
 			clientutils.GetNewCookie(ctx, req, err.Error())
 		}
 
-		reupload(ctx, req)
+		runBatches(ctx, req, reupload, onBatch)
 		return nil
 	}, nil
 }
