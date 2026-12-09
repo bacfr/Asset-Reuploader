@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"net"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -13,6 +12,7 @@ import (
 	"github.com/kartFr/Asset-Reuploader/internal/app/assets/shared/assetutils"
 	"github.com/kartFr/Asset-Reuploader/internal/app/assets/shared/clientutils"
 	"github.com/kartFr/Asset-Reuploader/internal/app/assets/shared/uploaderror"
+	"github.com/kartFr/Asset-Reuploader/internal/app/config"
 	"github.com/kartFr/Asset-Reuploader/internal/app/context"
 	"github.com/kartFr/Asset-Reuploader/internal/app/request"
 	"github.com/kartFr/Asset-Reuploader/internal/app/response"
@@ -29,23 +29,9 @@ import (
 const assetTypeID int32 = 24
 const animationUploadRetryTries = 5
 
-// SmoothQueue: even start spacing + concurrency cap (respect Roblox limits, don’t exceed).
-const animationStartsPerMinute = 420
-const animationMaxConcurrentUploads = 24
-
-// Pause every N successful uploads while holding a concurrency slot (API breather).
+// Keep a brief breather after bursts of successful uploads.
 const animationSuccessDrainEvery = 300
 const animationSuccessDrainPause = 1500 * time.Millisecond
-
-// When Retry-After is missing on 429 (rare); server hint via ide.RateLimitError otherwise.
-const animationRateLimitMinBackoff = 800 * time.Millisecond
-
-// Extra wait + pacer chill after any 429 (Retry-After is often a floor; API still hot).
-const animationPost429ExtraWait = 1800 * time.Millisecond
-const animationPost429Chill = 1100 * time.Millisecond
-
-// Parallel 50-id GetAssetsInfo chunks (metadata only).
-const animationMaxParallelChunks = 6
 
 var ErrUnauthorized = errors.New("authentication required to access asset")
 
@@ -105,39 +91,15 @@ func Reupload(ctx *context.Context, r *request.Request) {
 	creatorPlaceMap := shardedmap.New[*atomicarray.AtomicArray[int64]]()
 	creatorMutexMap := shardedmap.New[*sync.RWMutex]()
 
+	speed := config.AnimationSpeedProfile(config.Get("animation_speed"))
 	if ctx.AnimationQueue == nil {
-		ctx.AnimationQueue = taskqueue.NewSmoothQueue[int64](animationMaxConcurrentUploads, animationStartsPerMinute)
-		ctx.AnimationRate = taskqueue.NewAdaptiveRate(ctx.AnimationQueue.Limiter, animationStartsPerMinute)
+		ctx.AnimationQueue = taskqueue.NewSmoothQueue[int64](speed.UploadWorkers, speed.UploadStart)
+		ctx.AnimationRate = taskqueue.NewAdaptiveRate(ctx.AnimationQueue.Limiter, speed.UploadStart, speed.UploadMax)
+		logger.Println(fmt.Sprintf("Animation speed %s: metadata %d–%d/min, uploads %d–%d/min.",
+			speed.Name, speed.InfoStart, speed.InfoMax, speed.UploadStart, speed.UploadMax))
 	}
 	uploadQueue, adaptiveRate := ctx.AnimationQueue, ctx.AnimationRate
 	var uploadSuccessCount atomic.Uint64
-
-	// When any upload hits 429, briefly pause *all* in-flight uploads before their next
-	// attempt so we don’t immediately hammer the API again from other goroutines.
-	var quiesceMu sync.Mutex
-	var quiesceUntil time.Time
-	extendAPIQuiesce := func(d time.Duration) {
-		if d < 500*time.Millisecond {
-			d = 500 * time.Millisecond
-		}
-		if d > 12*time.Second {
-			d = 12 * time.Second
-		}
-		quiesceMu.Lock()
-		defer quiesceMu.Unlock()
-		t := time.Now().Add(d)
-		if t.After(quiesceUntil) {
-			quiesceUntil = t
-		}
-	}
-	waitAPIQuiesce := func() {
-		quiesceMu.Lock()
-		u := quiesceUntil
-		quiesceMu.Unlock()
-		if time.Now().Before(u) {
-			time.Sleep(time.Until(u))
-		}
-	}
 
 	groupGameQueue := taskqueue.New[*games.GamesResponse](time.Second*5, 8)
 	userGameQueue := taskqueue.New[*games.GamesResponse](time.Second*5, 8)
@@ -180,7 +142,6 @@ func Reupload(ctx *context.Context, r *request.Request) {
 					),
 					func(try int) (int64, error) {
 						pauseController.WaitIfPaused()
-						waitAPIQuiesce()
 						if try > 1 {
 							uploadQueue.Limiter.Wait()
 						}
@@ -190,44 +151,16 @@ func Reupload(ctx *context.Context, r *request.Request) {
 							adaptiveRate.Success()
 							return id, nil
 						}
-						if errors.Is(err, ide.ErrRateLimited) {
-							adaptiveRate.RateLimited()
+						var limited *ide.RateLimitError
+						if errors.As(err, &limited) {
+							// The next start or retry waits once on the shared pacer.
+							adaptiveRate.RateLimited(max(limited.RetryAfter, time.Second) + time.Second)
 						}
-
 						switch err {
 						case ide.UploadAnimationErrors.ErrNotLoggedIn:
 							clientutils.GetNewCookie(ctx, r, "cookie expired")
 						case ide.UploadAnimationErrors.ErrInappropriateName:
 							assetInfo.Name = fmt.Sprintf("(%s) [Censored]", assetInfo.Name)
-						default:
-							if errors.Is(err, ide.ErrRateLimited) && try < animationUploadRetryTries {
-								wait := animationRateLimitMinBackoff
-								var rle *ide.RateLimitError
-								if errors.As(err, &rle) && rle.RetryAfter > 0 {
-									wait = rle.RetryAfter
-								}
-								wait += animationPost429ExtraWait
-								const max429Wait = 60 * time.Second
-								if wait > max429Wait {
-									wait = max429Wait
-								}
-								uploadQueue.Chill(animationPost429Chill)
-								uploadQueue.Limiter.Wait()
-								time.Sleep(wait)
-								// Let other concurrent uploads back off before their next poll/create.
-								extend := wait / 4
-								if extend < 2*time.Second {
-									extend = 2 * time.Second
-								}
-								if extend > 8*time.Second {
-									extend = 8 * time.Second
-								}
-								extendAPIQuiesce(extend)
-							}
-							switch err.(type) {
-							case *net.OpError, *net.DNSError:
-								uploadQueue.Limiter.Decrement()
-							}
 						}
 
 						return 0, &retry.ContinueRetry{Err: err}
@@ -504,9 +437,9 @@ func Reupload(ctx *context.Context, r *request.Request) {
 	}
 
 	var wg sync.WaitGroup
-	tasks := assetutils.GetAssetsInfoInChunks(ctx, r)
+	tasks := assetutils.GetAnimationInfoInChunks(ctx, r, speed)
 	wg.Add(len(tasks))
-	chunkSlots := make(chan struct{}, animationMaxParallelChunks)
+	chunkSlots := make(chan struct{}, speed.Batches)
 	for i, task := range tasks {
 		batchSize := 50
 		if i == len(tasks)-1 {

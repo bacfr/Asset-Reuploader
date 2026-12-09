@@ -14,10 +14,11 @@ import (
 var (
 	config        = make(map[string]string, 0)
 	defaultConfig = map[string]string{
-		"port":         "38073",
-		"cookie_file":  "cookie.txt",
-		"api_key":      "",
-		"api_key_file": "api-key.txt",
+		"port":            "38073",
+		"animation_speed": "balanced",
+		"cookie_file":     "cookie.txt",
+		"api_key":         "",
+		"api_key_file":    "api-key.txt",
 	}
 )
 

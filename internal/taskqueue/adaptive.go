@@ -17,20 +17,24 @@ type AdaptiveRate struct {
 	lastCut   time.Time
 }
 
-func NewAdaptiveRate(pacer *UniformPacer, ceiling int) *AdaptiveRate {
-	return &AdaptiveRate{pacer: pacer, rate: ceiling, ceiling: ceiling}
+func NewAdaptiveRate(pacer *UniformPacer, start, ceiling int) *AdaptiveRate {
+	ceiling = max(ceiling, 1)
+	start = min(max(start, 1), ceiling)
+	pacer.setGap(time.Minute / time.Duration(start))
+	return &AdaptiveRate{pacer: pacer, rate: start, ceiling: ceiling}
 }
 
-func (a *AdaptiveRate) rateLimited(now time.Time) {
+func (a *AdaptiveRate) rateLimited(now time.Time, delay time.Duration) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.pacer.pauseUntil(now.Add(delay))
 	a.lastLimit = now
 	a.streak = 0
 	if !a.lastCut.IsZero() && now.Sub(a.lastCut) < 3*time.Second {
 		return
 	}
 	a.lastCut = now
-	a.rate = max(a.ceiling/8, a.rate/2, 1)
+	a.rate = max(min(a.rate, a.ceiling/8), a.rate/2, 1)
 	a.pacer.setGap(time.Minute / time.Duration(a.rate))
 }
 
@@ -48,5 +52,5 @@ func (a *AdaptiveRate) success(now time.Time) {
 	}
 }
 
-func (a *AdaptiveRate) RateLimited() { a.rateLimited(time.Now()) }
-func (a *AdaptiveRate) Success()     { a.success(time.Now()) }
+func (a *AdaptiveRate) RateLimited(delay time.Duration) { a.rateLimited(time.Now(), delay) }
+func (a *AdaptiveRate) Success()                        { a.success(time.Now()) }

@@ -11,9 +11,10 @@ import (
 // Used for steady request spacing (no fixed-window bursts). Decrement is a no-op so
 // it matches the Limiter surface used by mesh/sound retry paths.
 type UniformPacer struct {
-	mu   sync.Mutex
-	next time.Time
-	gap  time.Duration
+	mu     sync.Mutex
+	next   time.Time
+	resume time.Time
+	gap    time.Duration
 }
 
 // NewUniformPacer returns a pacer with at least minGap between each Wait().
@@ -25,14 +26,30 @@ func NewUniformPacer(minGap time.Duration) *UniformPacer {
 }
 
 func (p *UniformPacer) Wait() {
+	for {
+		p.mu.Lock()
+		now := time.Now()
+		ready := p.next
+		if p.resume.After(ready) {
+			ready = p.resume
+		}
+		if !now.Before(ready) {
+			p.next = now.Add(p.gap)
+			p.mu.Unlock()
+			return
+		}
+		p.mu.Unlock()
+		// Recheck after waking: a 429 may have extended the cooldown.
+		time.Sleep(ready.Sub(now))
+	}
+}
+
+func (p *UniformPacer) pauseUntil(when time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	now := time.Now()
-	if !p.next.IsZero() && now.Before(p.next) {
-		time.Sleep(p.next.Sub(now))
-		now = time.Now()
+	if when.After(p.resume) {
+		p.resume = when
 	}
-	p.next = now.Add(p.gap)
 }
 
 func (p *UniformPacer) setGap(gap time.Duration) {
@@ -115,7 +132,7 @@ func (q *SmoothQueue[R]) SetAntiBurstBreather(every int, pause time.Duration) {
 }
 
 func (q *SmoothQueue[R]) QueueTask(f func() (R, error)) chan TaskResult[R] {
-	c := make(chan TaskResult[R])
+	c := make(chan TaskResult[R], 1)
 
 	q.mutex.Lock()
 	defer q.mutex.Unlock()

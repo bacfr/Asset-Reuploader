@@ -1,10 +1,12 @@
 package assetutils
 
 import (
+	"errors"
 	"net"
 	"time"
 
 	"github.com/kartFr/Asset-Reuploader/internal/app/assets/shared/clientutils"
+	"github.com/kartFr/Asset-Reuploader/internal/app/config"
 	"github.com/kartFr/Asset-Reuploader/internal/app/context"
 	"github.com/kartFr/Asset-Reuploader/internal/app/request"
 	"github.com/kartFr/Asset-Reuploader/internal/retry"
@@ -64,5 +66,51 @@ func GetAssetsInfoInChunks(ctx *context.Context, r *request.Request) []chan Asse
 		tasks = append(tasks, queue.QueueTask(newAssetsInfoHandler(idChunk)))
 	}
 
+	return tasks
+}
+
+// GetAnimationInfoInChunks shares one adaptive lookup queue across the run.
+// Individual batches keep the provider's existing 50-ID request size.
+func GetAnimationInfoInChunks(ctx *context.Context, r *request.Request, speed config.AnimationSpeed) []chan AssetsInfoResult {
+	if ctx.AnimationInfoQueue == nil {
+		ctx.AnimationInfoQueue = taskqueue.NewSmoothQueue[develop.GetAssetsInfoResponse](12, speed.InfoStart)
+		ctx.AnimationInfoRate = taskqueue.NewAdaptiveRate(ctx.AnimationInfoQueue.Limiter, speed.InfoStart, speed.InfoMax)
+	}
+	queue, pacing := ctx.AnimationInfoQueue, ctx.AnimationInfoRate
+
+	tasks := make([]chan AssetsInfoResult, 0, (len(r.IDs)+AssetsInfoChunkSize-1)/AssetsInfoChunkSize)
+	for start := 0; start < len(r.IDs); start += AssetsInfoChunkSize {
+		ids := r.IDs[start:min(start+AssetsInfoChunkSize, len(r.IDs))]
+		tasks = append(tasks, queue.QueueTask(func() (develop.GetAssetsInfoResponse, error) {
+			handler, err := develop.NewAssetsInfoHandler(ctx.Client, ids)
+			if err != nil {
+				return develop.GetAssetsInfoResponse{}, err
+			}
+			return retry.Do(retry.NewOptions(retry.Tries(5)), func(attempt int) (develop.GetAssetsInfoResponse, error) {
+				ctx.PauseController.WaitIfPaused()
+				if attempt > 1 {
+					queue.Limiter.Wait()
+				}
+
+				result, err := handler()
+				if err == nil {
+					pacing.Success()
+					return result, nil
+				}
+
+				var limited *develop.RateLimitError
+				if errors.As(err, &limited) {
+					delay := limited.RetryAfter
+					if delay <= 0 {
+						delay = time.Second << min(attempt-1, 3)
+					}
+					pacing.RateLimited(delay)
+				} else if errors.Is(err, develop.GetAssetsInfoErrors.ErrUnauthorized) {
+					clientutils.GetNewCookie(ctx, r, "cookie expired")
+				}
+				return result, &retry.ContinueRetry{Err: err}
+			})
+		}))
+	}
 	return tasks
 }

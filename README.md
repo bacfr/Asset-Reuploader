@@ -57,7 +57,25 @@ Large requests keep the existing 512 KiB transport chunks and 64 MiB request lim
 
 Use the plugin and companion from the same build to get retryable result delivery. The dashboard and companion listen only on the local computer.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:14dff61c0481c1d8e205f56fc97f5bc86c536e0ae04770ee9d70788b7ddff798 -->
+
+### Animation speed
+
+The companion defaults to `animation_speed=balanced`. To change it, edit `config.ini` next to the companion and restart it.
+
+| Preset | Metadata requests/min (start → cap) | Upload starts/min (start → cap) | Concurrent uploads |
+| --- | ---: | ---: | ---: |
+| `gentle` | 100 → 100 | 420 → 420 | 24 |
+| `balanced` | 200 → 300 | 480 → 600 | 24 |
+| `fast` | 300 → 600 | 600 → 900 | 32 |
+
+These are companion pacing settings. Roblox can throttle at lower rates. If throttling slows your run, switch to a lower preset. This setting applies to animations.
+
 ## Contributing
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 <!-- /coderabbit-ai-generated:v1 -->
 
