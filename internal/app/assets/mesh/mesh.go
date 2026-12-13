@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/kartFr/Asset-Reuploader/internal/app/assets/shared/assetutils"
@@ -33,7 +32,6 @@ func Reupload(ctx *context.Context, r *request.Request) {
 	resp := ctx.Response
 
 	idsToUpload := len(r.IDs)
-	var idsProcessed atomic.Int32
 
 	var groupID int64
 	if r.IsGroup {
@@ -46,13 +44,13 @@ func Reupload(ctx *context.Context, r *request.Request) {
 	logger.Println("Reuploading meshes...")
 
 	newBatchError := func(amt int, m string, err any) {
-		end := int(idsProcessed.Add(int32(amt)))
+		end := int(ctx.AddProcessed(int32(amt)))
 		start := end - amt
 		logger.Error(uploaderror.NewBatch(start, end, idsToUpload, m, err))
 	}
 
 	newUploadError := func(m string, assetInfo *develop.AssetInfo, err any) {
-		newValue := idsProcessed.Add(1)
+		newValue := ctx.AddProcessed(1)
 		logger.Error(uploaderror.New(int(newValue), idsToUpload, m, assetInfo, err))
 	}
 
@@ -110,7 +108,7 @@ func Reupload(ctx *context.Context, r *request.Request) {
 		}
 
 		newID := res.Result
-		newValue := idsProcessed.Add(1)
+		newValue := ctx.AddProcessed(1)
 		logger.Success(uploaderror.New(int(newValue), idsToUpload, "", assetInfo, newID))
 		resp.AddItem(response.ResponseItem{
 			OldID: assetInfo.ID,
@@ -118,8 +116,7 @@ func Reupload(ctx *context.Context, r *request.Request) {
 		})
 	}
 
-	batchProcess := func(wg *sync.WaitGroup, res assetutils.AssetsInfoResult, batchSize int) {
-		defer wg.Done()
+	batchProcess := func(res assetutils.AssetsInfoResult, batchSize int) {
 		assetsInfo := res.Result
 
 		if err := res.Error; err != nil {
@@ -129,7 +126,7 @@ func Reupload(ctx *context.Context, r *request.Request) {
 
 		filteredInfo := filter(assetsInfo)
 		filteredInfoLength := len(filteredInfo)
-		idsProcessed.Add(int32(batchSize - filteredInfoLength))
+		ctx.AddProcessed(int32(batchSize - filteredInfoLength))
 		if len(filteredInfo) == 0 {
 			return
 		}
@@ -197,19 +194,5 @@ func Reupload(ctx *context.Context, r *request.Request) {
 		uploadWG.Wait()
 	}
 
-	var wg sync.WaitGroup
-	tasks := assetutils.GetAssetsInfoInChunks(ctx, r)
-	wg.Add(len(tasks))
-	for i, task := range tasks {
-		batchSize := 50
-		if i == len(tasks)-1 {
-			batchSize = idsToUpload % 50
-			if batchSize == 0 {
-				batchSize = 50
-			}
-		}
-
-		go batchProcess(&wg, <-task, batchSize)
-	}
-	wg.Wait()
+	assetutils.ProcessInfoChunks(assetutils.GetAssetsInfoInChunks(ctx, r), 100, batchProcess)
 }

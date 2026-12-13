@@ -49,11 +49,27 @@ New passes copy the name, description, and available icon thumbnail. They start 
 
 <!-- coderabbit-ai-generated-section:v1:2f2bb04892e4d7b5dbedef11973903866917e05a98ce543ff48863e5cef3daac -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:1c2f471d6e46fa3853958dcb0c5a9041dd5b3ecca6ea5ca606b760ecaefa4715 -->
+
+### Account profiles
+
+Start the companion and choose an account before opening an upload in Studio:
+
+1. Choose **Default** to use your existing cookie and API key files.
+2. Choose **N** to add a named profile. Enter that Roblox account's cookie and its Open Cloud API key with Assets write access.
+3. On later launches, choose the profile by number. Restart the companion to switch accounts.
+
+Named profiles are saved in the local `accounts/` folder. Those files contain credentials, so keep them private. The companion uses the selected account for the whole session. If a cookie expires, refresh it using that same account.
+
 ### Upload dashboard
 
-With the companion running, open **http://localhost:38073/ui** (use your configured port if different). The dashboard shows the asset type, current batch, progress, replacement count, and recent activity. Start uploads in Roblox Studio as usual.
+With the companion running, open **http://localhost:38073/ui** (use your configured port if different). The dashboard shows the asset type, progress, replacement count, and recent activity. Start uploads in Roblox Studio as usual.
 
-Large requests keep the existing 512 KiB transport chunks and 64 MiB request limit. The companion processes up to 5,000 IDs per batch. Identical animation files share one upload within a run, and animation pacing slows down on Roblox rate limits. Studio retries temporary polling failures and acknowledges each received page. Animation and game pass results are applied together so one replacement cannot overwrite another.
+The companion processes the full request as a single run using your existing pacing settings. The connection still splits large requests into 512 KiB transfers, with a 64 MiB request limit. Identical animation files share one upload within a run, and animation pacing slows down on Roblox rate limits. Studio retries temporary polling failures and acknowledges each received page. Animation and game pass results are applied together so one replacement cannot overwrite another.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 Use the plugin and companion from the same build to get retryable result delivery. The dashboard and companion listen only on the local computer.
 

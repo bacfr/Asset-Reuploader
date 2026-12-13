@@ -1,3 +1,5 @@
 sourcemap.json
 api-key.txt
 cookie.txt
+/accounts/
+.credentials-*

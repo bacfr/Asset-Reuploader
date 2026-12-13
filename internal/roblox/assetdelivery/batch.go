@@ -99,10 +99,7 @@ func NewBatchHandler(c *roblox.Client, body []*AssetRequestItem, placeID ...int6
 		if err != nil {
 			return nil, err
 		}
-		req.AddCookie(&http.Cookie{
-			Name:  ".ROBLOSECURITY",
-			Value: c.Cookie,
-		})
+		c.AttachCookie(req)
 
 		resp, err := c.DoRequest(req)
 		if err != nil {

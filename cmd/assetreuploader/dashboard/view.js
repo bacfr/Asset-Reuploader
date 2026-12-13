@@ -13,7 +13,7 @@ async function refresh() {
     byId("state").textContent = states[run.state] || "Unknown";
     byId("asset").textContent = run.assetType ? `${run.assetType} upload` : "Current upload";
     byId("progress").value = percent / 100;
-    byId("batch").textContent = run.batch ? `Batch ${run.batch} of ${run.batchCount}` : "Waiting for a request";
+    byId("stage").textContent = run.state === "uploading" ? "Processing asset IDs" : run.state === "idle" ? "Waiting for a request" : states[run.state] || "";
     byId("percent").textContent = `${percent}%`;
     byId("processed").textContent = `${format.format(processed)} / ${format.format(run.total)}`;
     byId("uploaded").textContent = format.format(run.uploaded);

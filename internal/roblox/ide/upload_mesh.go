@@ -41,7 +41,7 @@ func NewUploadMeshHandler(
 				if group > 0 {
 					return group
 				}
-				return c.UserInfo.ID
+				return c.UserInfo().ID
 			}(),
 			group > 0,
 		)

@@ -57,10 +57,7 @@ func NewMultiGetPlaceDetailsHandler(c *roblox.Client, placeIDs []int64) (func() 
 	}
 
 	return func() ([]*PlaceDetailsResponse, error) {
-		req.AddCookie(&http.Cookie{
-			Name:  ".ROBLOSECURITY",
-			Value: c.Cookie,
-		})
+		c.AttachCookie(req)
 
 		resp, err := c.DoRequest(req)
 		if err != nil {

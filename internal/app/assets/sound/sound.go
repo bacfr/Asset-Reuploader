@@ -6,7 +6,6 @@ import (
 	"net"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/kartFr/Asset-Reuploader/internal/app/assets/shared/assetutils"
@@ -18,7 +17,6 @@ import (
 	"github.com/kartFr/Asset-Reuploader/internal/atomicarray"
 	"github.com/kartFr/Asset-Reuploader/internal/color"
 	"github.com/kartFr/Asset-Reuploader/internal/retry"
-	"github.com/kartFr/Asset-Reuploader/internal/roblox"
 	"github.com/kartFr/Asset-Reuploader/internal/roblox/assetdelivery"
 	"github.com/kartFr/Asset-Reuploader/internal/roblox/assets"
 	"github.com/kartFr/Asset-Reuploader/internal/roblox/develop"
@@ -64,7 +62,6 @@ func Reupload(ctx *context.Context, r *request.Request) {
 	resp := ctx.Response
 
 	idsToUpload := len(r.IDs)
-	var idsProcessed atomic.Int32
 
 	defaultPlaceIDs := r.DefaultPlaceIDs
 	defaultPlaceIDsMap := make(map[int64]struct{}, len(defaultPlaceIDs))
@@ -90,20 +87,17 @@ func Reupload(ctx *context.Context, r *request.Request) {
 	logger.Println("Reuploading sounds...")
 
 	newBatchError := func(amt int, m string, err any) {
-		end := int(idsProcessed.Add(int32(amt)))
+		end := int(ctx.AddProcessed(int32(amt)))
 		start := end - amt
 		logger.Error(uploaderror.NewBatch(start, end, idsToUpload, m, err))
 	}
 
 	newUploadError := func(m string, assetInfo *develop.AssetInfo, err any) {
-		newValue := idsProcessed.Add(1)
+		newValue := ctx.AddProcessed(1)
 		logger.Error(uploaderror.New(int(newValue), idsToUpload, m, assetInfo, err))
 	}
 
 	grantPermissions := func(newID int64) (*assets.PermissionResponse, error) {
-		permissionsClient, _ := roblox.NewClient("")
-		permissionsClient.Cookie = client.Cookie
-		permissionsClient.SetToken(client.GetToken())
 
 		permissionHandler, err := assets.NewUpdatePermissionsHandler(client, newID, permissionRequest)
 		if err != nil {
@@ -175,7 +169,7 @@ func Reupload(ctx *context.Context, r *request.Request) {
 					case publish.UploadAudioErrors.ErrNotAuthenticated:
 						clientutils.GetNewCookie(ctx, r, "cookie expired")
 					case publish.UploadAudioErrors.ErrQuotaExceeded:
-						clientutils.GetNewCookie(ctx, r, "audio limit exceeded")
+						return 0, &retry.ExitRetry{Err: err}
 					case publish.UploadAudioErrors.ErrModerated:
 						assetInfo.Name = fmt.Sprintf("(%s) [Censored]", assetInfo.Name)
 					default:
@@ -196,7 +190,7 @@ func Reupload(ctx *context.Context, r *request.Request) {
 		}
 
 		newID := res.Result
-		newValue := idsProcessed.Add(1)
+		newValue := ctx.AddProcessed(1)
 		logger.Success(uploaderror.New(int(newValue), idsToUpload, "", assetInfo, newID))
 		resp.AddItem(response.ResponseItem{
 			OldID: assetInfo.ID,
@@ -367,8 +361,7 @@ func Reupload(ctx *context.Context, r *request.Request) {
 		}
 	}
 
-	batchProcess := func(wg *sync.WaitGroup, res assetutils.AssetsInfoResult, batchSize int) {
-		defer wg.Done()
+	batchProcess := func(res assetutils.AssetsInfoResult, batchSize int) {
 		assetsInfo := res.Result
 
 		if err := res.Error; err != nil {
@@ -378,7 +371,7 @@ func Reupload(ctx *context.Context, r *request.Request) {
 
 		filteredInfo := filter(assetsInfo)
 		filteredInfoLength := len(filteredInfo)
-		idsProcessed.Add(int32(batchSize - filteredInfoLength))
+		ctx.AddProcessed(int32(batchSize - filteredInfoLength))
 		if len(filteredInfo) == 0 {
 			return
 		}
@@ -435,19 +428,5 @@ func Reupload(ctx *context.Context, r *request.Request) {
 		uploadWG.Wait()
 	}
 
-	var wg sync.WaitGroup
-	tasks := assetutils.GetAssetsInfoInChunks(ctx, r)
-	wg.Add(len(tasks))
-	for i, task := range tasks {
-		batchSize := 50
-		if i == len(tasks)-1 {
-			batchSize = idsToUpload % 50
-			if batchSize == 0 {
-				batchSize = 50
-			}
-		}
-
-		go batchProcess(&wg, <-task, batchSize)
-	}
-	wg.Wait()
+	assetutils.ProcessInfoChunks(assetutils.GetAssetsInfoInChunks(ctx, r), 100, batchProcess)
 }

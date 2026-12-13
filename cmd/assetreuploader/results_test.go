@@ -17,9 +17,9 @@ import (
 func TestResultPageSurvivesRetryAndBrowserViews(t *testing.T) {
 	ready := make(chan struct{})
 	resume := make(chan struct{})
-	mux := newMux(nil, func(_ string, _ *roblox.Client, _ *request.RawRequest, r *response.Response, onBatch func(int, int)) (func() error, error) {
+	mux := newMux(nil, func(_ string, _ *roblox.Client, _ *request.RawRequest, r *response.Response, onProcessed func(int)) (func() error, error) {
 		return func() error {
-			onBatch(1, 2)
+			onProcessed(1)
 			r.AddItem(response.ResponseItem{OldID: 1, NewID: 3})
 			close(ready)
 			<-resume
@@ -49,7 +49,7 @@ func TestResultPageSurvivesRetryAndBrowserViews(t *testing.T) {
 		close(resume)
 		t.Fatal("browser did not receive the dashboard")
 	}
-	if got := do("GET", "/status", "", ""); got.Code != 200 || !strings.Contains(got.Body.String(), `"uploaded":1`) {
+	if got := do("GET", "/status", "", ""); got.Code != 200 || (!strings.Contains(got.Body.String(), `"uploaded":1`) || !strings.Contains(got.Body.String(), `"processed":1`)) {
 		close(resume)
 		t.Fatal(got.Body.String())
 	}

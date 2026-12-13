@@ -81,10 +81,7 @@ func membershipHandler(c *roblox.Client, groupID int64) (func() (*MembershipRepo
 	}
 
 	return func() (*MembershipReponse, error) {
-		req.AddCookie(&http.Cookie{
-			Name:  ".ROBLOSECURITY",
-			Value: c.Cookie,
-		})
+		c.AttachCookie(req)
 
 		resp, err := c.DoRequest(req)
 		if err != nil {

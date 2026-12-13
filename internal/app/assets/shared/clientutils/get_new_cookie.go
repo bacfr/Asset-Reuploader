@@ -5,24 +5,21 @@ import (
 	"fmt"
 
 	"github.com/kartFr/Asset-Reuploader/internal/app/assets/shared/permissions"
-	"github.com/kartFr/Asset-Reuploader/internal/app/config"
 	"github.com/kartFr/Asset-Reuploader/internal/app/context"
 	"github.com/kartFr/Asset-Reuploader/internal/app/request"
 	"github.com/kartFr/Asset-Reuploader/internal/color"
 	"github.com/kartFr/Asset-Reuploader/internal/console"
-	"github.com/kartFr/Asset-Reuploader/internal/files"
 )
 
-var cookieFile = config.Get("cookie_file")
-
-func GetNewCookie(ctx *context.Context, r *request.Request, m string) {
+func GetNewCookie(ctx *context.Context, r *request.Request, m string) error {
 	pauseController := ctx.PauseController
 
 	if !pauseController.Pause() {
 		pauseController.WaitIfPaused()
-		return
+		return nil
 	}
 
+	defer pauseController.Unpause()
 	console.ClearScreen()
 
 	client := ctx.Client
@@ -31,11 +28,11 @@ func GetNewCookie(ctx *context.Context, r *request.Request, m string) {
 		fmt.Print(ctx.Logger.History.String())
 		color.Error.Println(inputErr)
 
-		i, err := console.LongInput("ROBLOSECURITY: ")
+		i, err := console.LongInput("ROBLOSECURITY for the selected account: ")
 		console.ClearScreen()
 		if err != nil {
-			inputErr = err
-			continue
+			ctx.Logger.Error("Could not read a new cookie: ", err)
+			return err
 		}
 
 		fmt.Println("Authenticating cookie...")
@@ -59,9 +56,8 @@ func GetNewCookie(ctx *context.Context, r *request.Request, m string) {
 
 	fmt.Print(ctx.Logger.History.String())
 
-	if err := files.Write(cookieFile, client.Cookie); err != nil {
+	if err := client.SaveCookie(); err != nil {
 		ctx.Logger.Error("Failed to save cookie: ", err)
 	}
-
-	pauseController.Unpause()
+	return nil
 }

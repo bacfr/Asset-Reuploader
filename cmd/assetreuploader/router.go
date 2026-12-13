@@ -25,18 +25,16 @@ var CompatiblePluginVersion = ""
 
 const resultPageSize = 8000
 
-type handlerFactory func(string, *roblox.Client, *request.RawRequest, *response.Response, func(int, int)) (func() error, error)
+type handlerFactory func(string, *roblox.Client, *request.RawRequest, *response.Response, func(int)) (func() error, error)
 
 type progressStatus struct {
-	State      string   `json:"state"`
-	AssetType  string   `json:"assetType"`
-	Total      int      `json:"total"`
-	Processed  int      `json:"processed"`
-	Uploaded   int      `json:"uploaded"`
-	Batch      int      `json:"batch"`
-	BatchCount int      `json:"batchCount"`
-	ElapsedMs  int64    `json:"elapsedMs"`
-	Events     []string `json:"events"`
+	State     string   `json:"state"`
+	AssetType string   `json:"assetType"`
+	Total     int      `json:"total"`
+	Processed int      `json:"processed"`
+	Uploaded  int      `json:"uploaded"`
+	ElapsedMs int64    `json:"elapsedMs"`
+	Events    []string `json:"events"`
 }
 
 type uploadRun struct {
@@ -49,7 +47,6 @@ type uploadRun struct {
 	failed         bool
 	started, ended time.Time
 	status         progressStatus
-	lastBatchSize  int
 }
 
 func (run *uploadRun) event(message string) {
@@ -218,13 +215,10 @@ func newMux(c *roblox.Client, handler handlerFactory) http.Handler {
 			return
 		}
 
-		start, err := handler(req.AssetType, c, &req, resp, func(index, size int) {
+		start, err := handler(req.AssetType, c, &req, resp, func(count int) {
 			mu.Lock()
 			defer mu.Unlock()
-			run.status.Processed += run.lastBatchSize
-			run.status.Batch = index
-			run.lastBatchSize = size
-			run.event(fmt.Sprintf("Processing batch %d of %d (%d IDs).", index, run.status.BatchCount, size))
+			run.status.Processed = min(run.status.Total, run.status.Processed+count)
 		})
 		if err != nil {
 			color.Error.Println(err)
@@ -238,7 +232,7 @@ func newMux(c *roblox.Client, handler handlerFactory) http.Handler {
 		}
 		run = uploadRun{
 			token: hex.EncodeToString(token), cursorMode: req.ResultCursor, busy: true, started: time.Now(),
-			status: progressStatus{State: "uploading", AssetType: req.AssetType, Total: len(req.IDs), BatchCount: (len(req.IDs) + assets.BatchSize - 1) / assets.BatchSize},
+			status: progressStatus{State: "uploading", AssetType: req.AssetType, Total: len(req.IDs)},
 		}
 		run.event("Request accepted.")
 		resp.Clear()

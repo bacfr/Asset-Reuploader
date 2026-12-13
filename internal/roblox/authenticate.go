@@ -16,7 +16,7 @@ var AuthenticateErrors = struct {
 
 type UserInfo struct {
 	ID          int64  `json:"id"`
-	Username    string `json:"username"`
+	Username    string `json:"name"`
 	DisplayName string `json:"displayName"`
 }
 
@@ -40,7 +40,12 @@ func authenticateHandler(c *Client, cookie string) (func() (UserInfo, error), er
 		switch resp.StatusCode {
 		case http.StatusOK:
 			var userInfo UserInfo
-			json.NewDecoder(resp.Body).Decode(&userInfo)
+			if err := json.NewDecoder(resp.Body).Decode(&userInfo); err != nil {
+				return UserInfo{}, err
+			}
+			if userInfo.ID <= 0 {
+				return UserInfo{}, errors.New("Roblox did not return an account ID")
+			}
 
 			return userInfo, nil
 		case http.StatusUnauthorized:
@@ -54,7 +59,7 @@ func authenticateHandler(c *Client, cookie string) (func() (UserInfo, error), er
 func authenticate(c *Client, cookie string) (UserInfo, error) {
 	handler, err := authenticateHandler(c, cookie)
 	if err != nil {
-		return UserInfo{}, nil
+		return UserInfo{}, err
 	}
 
 	userInfo, err := retry.Do(

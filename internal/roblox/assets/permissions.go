@@ -58,10 +58,7 @@ func NewUpdatePermissionsHandler(c *roblox.Client, assetID int64, body Permissio
 	}
 
 	return func() (*PermissionResponse, error) {
-		req.AddCookie(&http.Cookie{
-			Name:  ".ROBLOSECURITY",
-			Value: c.Cookie,
-		})
+		c.AttachCookie(req)
 		req.Header.Set("x-csrf-token", c.GetToken())
 
 		resp, err := c.DoRequest(req)

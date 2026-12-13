@@ -67,7 +67,6 @@ func Reupload(ctx *context.Context, r *request.Request) {
 	resp := ctx.Response
 
 	idsToUpload := len(r.IDs)
-	var idsProcessed atomic.Int32
 
 	defaultPlaceIDs := append([]int64(nil), r.DefaultPlaceIDs...)
 	defaultPlaceIDsMap := make(map[int64]struct{}, len(defaultPlaceIDs))
@@ -107,13 +106,13 @@ func Reupload(ctx *context.Context, r *request.Request) {
 	logger.Println("Reuploading animations...")
 
 	newBatchError := func(amt int, m string, err any) {
-		end := int(idsProcessed.Add(int32(amt)))
+		end := int(ctx.AddProcessed(int32(amt)))
 		start := end - amt
 		logger.Error(uploaderror.NewBatch(start, end, idsToUpload, m, err))
 	}
 
 	newUploadError := func(m string, assetInfo *develop.AssetInfo, err any) {
-		newValue := idsProcessed.Add(1)
+		newValue := ctx.AddProcessed(1)
 		logger.Error(uploaderror.New(int(newValue), idsToUpload, m, assetInfo, err))
 	}
 
@@ -183,7 +182,7 @@ func Reupload(ctx *context.Context, r *request.Request) {
 			return
 		}
 
-		newValue := idsProcessed.Add(1)
+		newValue := ctx.AddProcessed(1)
 		logger.Success(uploaderror.New(int(newValue), idsToUpload, "", assetInfo, newID))
 		resp.AddItem(response.ResponseItem{
 			OldID: assetInfo.ID,
@@ -389,8 +388,7 @@ func Reupload(ctx *context.Context, r *request.Request) {
 		uploadWG.Wait()
 	}
 
-	batchProcess := func(wg *sync.WaitGroup, res assetutils.AssetsInfoResult, batchSize int) {
-		defer wg.Done()
+	batchProcess := func(res assetutils.AssetsInfoResult, batchSize int) {
 		assetsInfo := res.Result
 
 		if err := res.Error; err != nil {
@@ -400,7 +398,7 @@ func Reupload(ctx *context.Context, r *request.Request) {
 
 		filteredInfo := filter(assetsInfo)
 		filteredInfoLength := len(filteredInfo)
-		idsProcessed.Add(int32(batchSize - filteredInfoLength))
+		ctx.AddProcessed(int32(batchSize - filteredInfoLength))
 		if filteredInfoLength == 0 {
 			return
 		}
@@ -436,24 +434,5 @@ func Reupload(ctx *context.Context, r *request.Request) {
 		uploadWG.Wait()
 	}
 
-	var wg sync.WaitGroup
-	tasks := assetutils.GetAnimationInfoInChunks(ctx, r, speed)
-	wg.Add(len(tasks))
-	chunkSlots := make(chan struct{}, speed.Batches)
-	for i, task := range tasks {
-		batchSize := 50
-		if i == len(tasks)-1 {
-			batchSize = idsToUpload % 50
-			if batchSize == 0 {
-				batchSize = 50
-			}
-		}
-
-		chunkSlots <- struct{}{}
-		go func(taskCh <-chan assetutils.AssetsInfoResult, bs int) {
-			defer func() { <-chunkSlots }()
-			batchProcess(&wg, <-taskCh, bs)
-		}(task, batchSize)
-	}
-	wg.Wait()
+	assetutils.ProcessInfoChunks(assetutils.GetAnimationInfoInChunks(ctx, r, speed), speed.Batches, batchProcess)
 }

@@ -2,7 +2,10 @@ package assetutils
 
 import (
 	"errors"
+	"iter"
 	"net"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/kartFr/Asset-Reuploader/internal/app/assets/shared/clientutils"
@@ -18,7 +21,7 @@ const AssetsInfoChunkSize int = 50
 
 type AssetsInfoResult = taskqueue.TaskResult[develop.GetAssetsInfoResponse]
 
-func GetAssetsInfoInChunks(ctx *context.Context, r *request.Request) []chan AssetsInfoResult {
+func GetAssetsInfoInChunks(ctx *context.Context, r *request.Request) iter.Seq2[int, <-chan AssetsInfoResult] {
 	queue := taskqueue.New[develop.GetAssetsInfoResponse](time.Minute, 100)
 
 	newAssetsInfoHandler := func(ids []int64) func() (develop.GetAssetsInfoResponse, error) {
@@ -56,32 +59,21 @@ func GetAssetsInfoInChunks(ctx *context.Context, r *request.Request) []chan Asse
 		}
 	}
 
-	ids := r.IDs
-
-	chunkAmount := (len(ids) + AssetsInfoChunkSize - 1) / AssetsInfoChunkSize
-	tasks := make([]chan AssetsInfoResult, 0, chunkAmount)
-	for start, end := 0, 50; start < len(ids); start, end = start+50, end+50 {
-		end = min(end, len(ids))
-		idChunk := ids[start:end]
-		tasks = append(tasks, queue.QueueTask(newAssetsInfoHandler(idChunk)))
-	}
-
-	return tasks
+	return lookupChunks(r.IDs, func(ids []int64) <-chan AssetsInfoResult {
+		return queue.QueueTask(newAssetsInfoHandler(ids))
+	})
 }
 
-// GetAnimationInfoInChunks shares one adaptive lookup queue across the run.
-// Individual batches keep the provider's existing 50-ID request size.
-func GetAnimationInfoInChunks(ctx *context.Context, r *request.Request, speed config.AnimationSpeed) []chan AssetsInfoResult {
+// GetAnimationInfoInChunks uses one adaptive lookup queue for the run.
+func GetAnimationInfoInChunks(ctx *context.Context, r *request.Request, speed config.AnimationSpeed) iter.Seq2[int, <-chan AssetsInfoResult] {
 	if ctx.AnimationInfoQueue == nil {
 		ctx.AnimationInfoQueue = taskqueue.NewSmoothQueue[develop.GetAssetsInfoResponse](12, speed.InfoStart)
 		ctx.AnimationInfoRate = taskqueue.NewAdaptiveRate(ctx.AnimationInfoQueue.Limiter, speed.InfoStart, speed.InfoMax)
 	}
 	queue, pacing := ctx.AnimationInfoQueue, ctx.AnimationInfoRate
 
-	tasks := make([]chan AssetsInfoResult, 0, (len(r.IDs)+AssetsInfoChunkSize-1)/AssetsInfoChunkSize)
-	for start := 0; start < len(r.IDs); start += AssetsInfoChunkSize {
-		ids := r.IDs[start:min(start+AssetsInfoChunkSize, len(r.IDs))]
-		tasks = append(tasks, queue.QueueTask(func() (develop.GetAssetsInfoResponse, error) {
+	return lookupChunks(r.IDs, func(ids []int64) <-chan AssetsInfoResult {
+		return queue.QueueTask(func() (develop.GetAssetsInfoResponse, error) {
 			handler, err := develop.NewAssetsInfoHandler(ctx.Client, ids)
 			if err != nil {
 				return develop.GetAssetsInfoResponse{}, err
@@ -110,7 +102,34 @@ func GetAnimationInfoInChunks(ctx *context.Context, r *request.Request, speed co
 				}
 				return result, &retry.ContinueRetry{Err: err}
 			})
-		}))
+		})
+	})
+}
+
+// Keep only a bounded window of metadata lookups queued, with no barrier
+// between groups of IDs. The 50-ID limit is for Roblox's lookup endpoint.
+func lookupChunks(ids []int64, enqueue func([]int64) <-chan AssetsInfoResult) iter.Seq2[int, <-chan AssetsInfoResult] {
+	return func(yield func(int, <-chan AssetsInfoResult) bool) {
+		for chunk := range slices.Chunk(ids, AssetsInfoChunkSize) {
+			if !yield(len(chunk), enqueue(chunk)) {
+				return
+			}
+		}
 	}
-	return tasks
+}
+
+// ProcessInfoChunks overlaps lookup and upload with bounded in-flight work.
+func ProcessInfoChunks(tasks iter.Seq2[int, <-chan AssetsInfoResult], concurrency int, process func(AssetsInfoResult, int)) {
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, concurrency)
+	for size, result := range tasks {
+		slots <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			process(<-result, size)
+		}()
+	}
+	wg.Wait()
 }

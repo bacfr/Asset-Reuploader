@@ -31,7 +31,7 @@ func getClipboard() (string, error) { // mac only
 
 func LongInput(m string) (string, error) {
 	if runtime.GOOS != "darwin" { // just for mac because limit is 1024 characters
-		return Input(m)
+		return SecretInput(m)
 	}
 
 	fmt.Print(("(Press enter when you have it copied) ") + m)
@@ -54,4 +54,16 @@ func LongInput(m string) (string, error) {
 	}
 
 	return getClipboard()
+}
+
+// SecretInput reads a credential without echoing it to the terminal.
+func SecretInput(prompt string) (string, error) {
+	terminal, err := tty.Open()
+	if err != nil {
+		return "", err
+	}
+	defer terminal.Close()
+	fmt.Fprint(terminal.Output(), prompt)
+	value, err := terminal.ReadPasswordNoEcho()
+	return strings.TrimSpace(value), err
 }

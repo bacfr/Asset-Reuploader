@@ -93,10 +93,7 @@ func NewUploadAudioHandler(c *roblox.Client, name string, data *bytes.Buffer, gr
 		if err != nil {
 			return nil, err
 		}
-		req.AddCookie(&http.Cookie{
-			Name:  ".ROBLOSECURITY",
-			Value: c.Cookie,
-		})
+		c.AttachCookie(req)
 		req.Header.Set("x-csrf-token", c.GetToken())
 
 		resp, err := c.DoRequest(req)

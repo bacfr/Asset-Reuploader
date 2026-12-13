@@ -76,10 +76,7 @@ func NewAssetsInfoHandler(c *roblox.Client, assetIDs []int64) (func() (GetAssets
 	}
 	return func() (GetAssetsInfoResponse, error) {
 		req := template.Clone(template.Context())
-		req.AddCookie(&http.Cookie{
-			Name:  ".ROBLOSECURITY",
-			Value: c.Cookie,
-		})
+		c.AttachCookie(req)
 
 		resp, err := c.DoRequest(req)
 		if err != nil {

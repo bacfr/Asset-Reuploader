@@ -41,10 +41,7 @@ func NewTeamCreateSettingsHandler(c *roblox.Client, universeID int64) (func() (T
 	}
 
 	return func() (TeamCreateSettingsResponse, error) {
-		req.AddCookie(&http.Cookie{
-			Name:  ".ROBLOSECURITY",
-			Value: c.Cookie,
-		})
+		c.AttachCookie(req)
 
 		resp, err := c.DoRequest(req)
 		if err != nil {
