@@ -64,7 +64,7 @@ jobs:
                 name: linux-x86_64
                 arch: amd64
     
-              - os: macos-latest
+              - os: macos-15-intel
                 name: macos-x86_64
                 arch: amd64
 
