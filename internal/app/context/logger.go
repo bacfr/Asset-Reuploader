@@ -4,24 +4,42 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"sync"
 
 	"github.com/kartFr/Asset-Reuploader/internal/color"
 )
 
+type logHistory struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (h *logHistory) Write(p []byte) (int, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.buffer.Write(p)
+}
+
+func (h *logHistory) String() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.buffer.String()
+}
+
 type logger struct {
-	History *bytes.Buffer
+	History *logHistory
 	writer  io.Writer
 }
 
 func newLogger() *logger {
-	var b bytes.Buffer
+	history := &logHistory{}
 	w := io.MultiWriter(
-		&b,
+		history,
 		color.Output,
 	)
 
 	return &logger{
-		History: &b,
+		History: history,
 		writer:  w,
 	}
 }

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Upload progress · Asset Reuploader</title>
+  <link rel="stylesheet" href="/ui/view.css">
+  <script src="/ui/view.js" defer></script>
+</head>
+<body>
+  <header><div class="shell brand"><span class="mark" aria-hidden="true">↑</span> Asset Reuploader</div></header>
+  <main class="shell">
+    <p class="eyebrow">COMPANION DASHBOARD</p>
+    <h1>Upload progress</h1>
+    <p class="intro">Start a reupload from the plugin in Roblox Studio to watch it here.</p>
+    <section class="card" aria-labelledby="asset">
+      <div class="row"><h2 id="asset">Current upload</h2><span id="state" class="badge" role="status">Connecting</span></div>
+      <progress id="progress" max="1" value="0" aria-label="Upload progress"></progress>
+      <div class="row sub"><span id="stage">Waiting for a request</span><span id="percent">0%</span></div>
+      <dl>
+        <div><dt>IDs processed</dt><dd id="processed">0 / 0</dd></div>
+        <div><dt>Replacement IDs</dt><dd id="uploaded">0</dd></div>
+        <div><dt>Elapsed time</dt><dd id="elapsed">0s</dd></div>
+      </dl>
+    </section>
+    <section class="card" aria-labelledby="activity">
+      <h2 id="activity">Recent activity</h2>
+      <ol id="events"><li>Upload activity will appear here.</li></ol>
+    </section>
+  </main>
+</body>
+</html>

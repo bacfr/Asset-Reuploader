@@ -8,7 +8,7 @@ import (
 
 func NewFilter(ctx *context.Context, r *request.Request, assetTypeID int32) func(assetsInfo develop.GetAssetsInfoResponse) []*develop.AssetInfo {
 	creatorID := r.CreatorID
-	userID := ctx.Client.UserInfo.ID
+	userID := ctx.Client.UserInfo().ID
 	checkUserID := !r.IsGroup
 
 	return func(assetsInfo develop.GetAssetsInfoResponse) []*develop.AssetInfo {

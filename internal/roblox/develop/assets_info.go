@@ -70,16 +70,13 @@ func newAssetsInfoRequest(assetIDs []int64) (*http.Request, error) {
 }
 
 func NewAssetsInfoHandler(c *roblox.Client, assetIDs []int64) (func() (GetAssetsInfoResponse, error), error) {
-	req, err := newAssetsInfoRequest(assetIDs)
+	template, err := newAssetsInfoRequest(assetIDs)
 	if err != nil {
-		return func() (GetAssetsInfoResponse, error) { return GetAssetsInfoResponse{}, nil }, err
+		return nil, err
 	}
-
 	return func() (GetAssetsInfoResponse, error) {
-		req.AddCookie(&http.Cookie{
-			Name:  ".ROBLOSECURITY",
-			Value: c.Cookie,
-		})
+		req := template.Clone(template.Context())
+		c.AttachCookie(req)
 
 		resp, err := c.DoRequest(req)
 		if err != nil {
@@ -87,22 +84,25 @@ func NewAssetsInfoHandler(c *roblox.Client, assetIDs []int64) (func() (GetAssets
 		}
 		defer resp.Body.Close()
 
-		var bulkResponse GetAssetsInfoResponse
-		json.NewDecoder(resp.Body).Decode(&bulkResponse)
-
-		switch resp.StatusCode {
-		case http.StatusOK:
-			return bulkResponse, nil
-		case http.StatusUnauthorized:
-			return bulkResponse, GetAssetsInfoErrors.ErrUnauthorized
-		default:
-			if bulkResponse.Errors != nil {
-				if message := bulkResponse.Errors[0].Message; message != "" {
-					return bulkResponse, errors.New(bulkResponse.Errors[0].Message)
-				}
-			}
-
-			return bulkResponse, errors.New(resp.Status)
-		}
+		return decodeAssetsInfo(resp)
 	}, nil
+}
+
+func decodeAssetsInfo(resp *http.Response) (GetAssetsInfoResponse, error) {
+	switch resp.StatusCode {
+	case http.StatusTooManyRequests:
+		return GetAssetsInfoResponse{}, &RateLimitError{RetryAfter: lookupRetryAfter(resp.Header.Get("Retry-After"), time.Now())}
+	case http.StatusUnauthorized:
+		return GetAssetsInfoResponse{}, GetAssetsInfoErrors.ErrUnauthorized
+	}
+
+	var result GetAssetsInfoResponse
+	err := json.NewDecoder(resp.Body).Decode(&result)
+	if resp.StatusCode == http.StatusOK {
+		return result, err
+	}
+	if len(result.Errors) > 0 && result.Errors[0].Message != "" {
+		return result, errors.New(result.Errors[0].Message)
+	}
+	return result, errors.New(resp.Status)
 }

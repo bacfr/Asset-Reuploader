@@ -1,9 +1,9 @@
 package animation
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
-	"net"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -12,6 +12,7 @@ import (
 	"github.com/kartFr/Asset-Reuploader/internal/app/assets/shared/assetutils"
 	"github.com/kartFr/Asset-Reuploader/internal/app/assets/shared/clientutils"
 	"github.com/kartFr/Asset-Reuploader/internal/app/assets/shared/uploaderror"
+	"github.com/kartFr/Asset-Reuploader/internal/app/config"
 	"github.com/kartFr/Asset-Reuploader/internal/app/context"
 	"github.com/kartFr/Asset-Reuploader/internal/app/request"
 	"github.com/kartFr/Asset-Reuploader/internal/app/response"
@@ -27,28 +28,16 @@ import (
 
 const assetTypeID int32 = 24
 const animationUploadRetryTries = 5
-// SmoothQueue: even start spacing + concurrency cap (respect Roblox limits, don’t exceed).
-const animationStartsPerMinute = 420
-const animationMaxConcurrentUploads = 24
 
-// Pause every N successful uploads while holding a concurrency slot (API breather).
+// Keep a brief breather after bursts of successful uploads.
 const animationSuccessDrainEvery = 300
 const animationSuccessDrainPause = 1500 * time.Millisecond
-
-// When Retry-After is missing on 429 (rare); server hint via ide.RateLimitError otherwise.
-const animationRateLimitMinBackoff = 800 * time.Millisecond
-// Extra wait + pacer chill after any 429 (Retry-After is often a floor; API still hot).
-const animationPost429ExtraWait = 1800 * time.Millisecond
-const animationPost429Chill = 1100 * time.Millisecond
-
-// Parallel 50-id GetAssetsInfo chunks (metadata only).
-const animationMaxParallelChunks = 6
 
 var ErrUnauthorized = errors.New("authentication required to access asset")
 
 func MoveValueToTop[T comparable](arr *atomicarray.AtomicArray[T], value T) {
 	arr.Update(func(currentArray []T) []T {
-		if currentArray[0] == value {
+		if len(currentArray) == 0 || currentArray[0] == value {
 			return nil
 		}
 
@@ -56,6 +45,7 @@ func MoveValueToTop[T comparable](arr *atomicarray.AtomicArray[T], value T) {
 			if v != value {
 				continue
 			}
+			currentArray = append([]T(nil), currentArray...)
 			if i == 1 {
 				currentArray[0], currentArray[1] = currentArray[1], currentArray[0]
 				return currentArray
@@ -77,7 +67,6 @@ func Reupload(ctx *context.Context, r *request.Request) {
 	resp := ctx.Response
 
 	idsToUpload := len(r.IDs)
-	var idsProcessed atomic.Int32
 
 	defaultPlaceIDs := append([]int64(nil), r.DefaultPlaceIDs...)
 	defaultPlaceIDsMap := make(map[int64]struct{}, len(defaultPlaceIDs))
@@ -101,35 +90,15 @@ func Reupload(ctx *context.Context, r *request.Request) {
 	creatorPlaceMap := shardedmap.New[*atomicarray.AtomicArray[int64]]()
 	creatorMutexMap := shardedmap.New[*sync.RWMutex]()
 
-	uploadQueue := taskqueue.NewSmoothQueue[int64](animationMaxConcurrentUploads, animationStartsPerMinute)
+	speed := config.AnimationSpeedProfile(config.Get("animation_speed"))
+	if ctx.AnimationQueue == nil {
+		ctx.AnimationQueue = taskqueue.NewSmoothQueue[int64](speed.UploadWorkers, speed.UploadStart)
+		ctx.AnimationRate = taskqueue.NewAdaptiveRate(ctx.AnimationQueue.Limiter, speed.UploadStart, speed.UploadMax)
+		logger.Println(fmt.Sprintf("Animation speed %s: metadata %d–%d/min, uploads %d–%d/min.",
+			speed.Name, speed.InfoStart, speed.InfoMax, speed.UploadStart, speed.UploadMax))
+	}
+	uploadQueue, adaptiveRate := ctx.AnimationQueue, ctx.AnimationRate
 	var uploadSuccessCount atomic.Uint64
-
-	// When any upload hits 429, briefly pause *all* in-flight uploads before their next
-	// attempt so we don’t immediately hammer the API again from other goroutines.
-	var quiesceMu sync.Mutex
-	var quiesceUntil time.Time
-	extendAPIQuiesce := func(d time.Duration) {
-		if d < 500*time.Millisecond {
-			d = 500 * time.Millisecond
-		}
-		if d > 12*time.Second {
-			d = 12 * time.Second
-		}
-		quiesceMu.Lock()
-		defer quiesceMu.Unlock()
-		t := time.Now().Add(d)
-		if t.After(quiesceUntil) {
-			quiesceUntil = t
-		}
-	}
-	waitAPIQuiesce := func() {
-		quiesceMu.Lock()
-		u := quiesceUntil
-		quiesceMu.Unlock()
-		if time.Now().Before(u) {
-			time.Sleep(time.Until(u))
-		}
-	}
 
 	groupGameQueue := taskqueue.New[*games.GamesResponse](time.Second*5, 8)
 	userGameQueue := taskqueue.New[*games.GamesResponse](time.Second*5, 8)
@@ -137,13 +106,13 @@ func Reupload(ctx *context.Context, r *request.Request) {
 	logger.Println("Reuploading animations...")
 
 	newBatchError := func(amt int, m string, err any) {
-		end := int(idsProcessed.Add(int32(amt)))
+		end := int(ctx.AddProcessed(int32(amt)))
 		start := end - amt
 		logger.Error(uploaderror.NewBatch(start, end, idsToUpload, m, err))
 	}
 
 	newUploadError := func(m string, assetInfo *develop.AssetInfo, err any) {
-		newValue := idsProcessed.Add(1)
+		newValue := ctx.AddProcessed(1)
 		logger.Error(uploaderror.New(int(newValue), idsToUpload, m, assetInfo, err))
 	}
 
@@ -158,86 +127,62 @@ func Reupload(ctx *context.Context, r *request.Request) {
 			return
 		}
 
-		uploadHandler, err := ide.NewUploadAnimationHandler(client, assetInfo.Name, "", assetData, groupID)
-		if err != nil {
-			newUploadError("Failed to get upload handler", assetInfo, err)
-			return
-		}
-
-		res := <-uploadQueue.QueueTask(func() (int64, error) {
-			id, err := retry.Do(
-				retry.NewOptions(
-					retry.Tries(animationUploadRetryTries),
-					retry.Delay(900*time.Millisecond),
-				),
-				func(try int) (int64, error) {
-					pauseController.WaitIfPaused()
-					waitAPIQuiesce()
-					if try > 1 {
-						uploadQueue.Limiter.Wait()
-					}
-
-					id, err := uploadHandler()
-					if err == nil {
-						return id, nil
-					}
-
-					switch err {
-					case ide.UploadAnimationErrors.ErrNotLoggedIn:
-						clientutils.GetNewCookie(ctx, r, "cookie expired")
-					case ide.UploadAnimationErrors.ErrInappropriateName:
-						assetInfo.Name = fmt.Sprintf("(%s) [Censored]", assetInfo.Name)
-					default:
-						if errors.Is(err, ide.ErrRateLimited) && try < animationUploadRetryTries {
-							wait := animationRateLimitMinBackoff
-							var rle *ide.RateLimitError
-							if errors.As(err, &rle) && rle.RetryAfter > 0 {
-								wait = rle.RetryAfter
-							}
-							wait += animationPost429ExtraWait
-							const max429Wait = 60 * time.Second
-							if wait > max429Wait {
-								wait = max429Wait
-							}
-							uploadQueue.Chill(animationPost429Chill)
-							uploadQueue.Limiter.Wait()
-							time.Sleep(wait)
-							// Let other concurrent uploads back off before their next poll/create.
-							extend := wait / 4
-							if extend < 2*time.Second {
-								extend = 2 * time.Second
-							}
-							if extend > 8*time.Second {
-								extend = 8 * time.Second
-							}
-							extendAPIQuiesce(extend)
-						}
-						switch err.(type) {
-						case *net.OpError, *net.DNSError:
-							uploadQueue.Limiter.Decrement()
-						}
-					}
-
-					return 0, &retry.ContinueRetry{Err: err}
-				},
-			)
+		newID, err := ctx.Animations.Upload(sha256.Sum256(assetData.Bytes()), func() (int64, error) {
+			uploadHandler, err := ide.NewUploadAnimationHandler(client, assetInfo.Name, "", assetData, groupID)
 			if err != nil {
 				return 0, err
 			}
-			if n := uploadSuccessCount.Add(1); n%uint64(animationSuccessDrainEvery) == 0 {
-				time.Sleep(animationSuccessDrainPause)
-			}
-			return id, nil
-		})
 
-		if err := res.Error; err != nil {
+			res := <-uploadQueue.QueueTask(func() (int64, error) {
+				id, err := retry.Do(
+					retry.NewOptions(
+						retry.Tries(animationUploadRetryTries),
+						retry.Delay(900*time.Millisecond),
+					),
+					func(try int) (int64, error) {
+						pauseController.WaitIfPaused()
+						if try > 1 {
+							uploadQueue.Limiter.Wait()
+						}
+
+						id, err := uploadHandler()
+						if err == nil {
+							adaptiveRate.Success()
+							return id, nil
+						}
+						var limited *ide.RateLimitError
+						if errors.As(err, &limited) {
+							// The next start or retry waits once on the shared pacer.
+							adaptiveRate.RateLimited(max(limited.RetryAfter, time.Second) + time.Second)
+						}
+						switch err {
+						case ide.UploadAnimationErrors.ErrNotLoggedIn:
+							clientutils.GetNewCookie(ctx, r, "cookie expired")
+						case ide.UploadAnimationErrors.ErrInappropriateName:
+							assetInfo.Name = fmt.Sprintf("(%s) [Censored]", assetInfo.Name)
+						}
+
+						return 0, &retry.ContinueRetry{Err: err}
+					},
+				)
+				if err != nil {
+					return 0, err
+				}
+				if n := uploadSuccessCount.Add(1); n%uint64(animationSuccessDrainEvery) == 0 {
+					time.Sleep(animationSuccessDrainPause)
+				}
+				return id, nil
+			})
+
+			return res.Result, res.Error
+		})
+		if err != nil {
 			assetInfo.Name = oldName
 			newUploadError("Failed to upload", assetInfo, err)
 			return
 		}
 
-		newID := res.Result
-		newValue := idsProcessed.Add(1)
+		newValue := ctx.AddProcessed(1)
 		logger.Success(uploaderror.New(int(newValue), idsToUpload, "", assetInfo, newID))
 		resp.AddItem(response.ResponseItem{
 			OldID: assetInfo.ID,
@@ -309,29 +254,29 @@ func Reupload(ctx *context.Context, r *request.Request) {
 	getAssetLocations := func(body []*assetdelivery.AssetRequestItem, placeID int64) ([]*assetdelivery.AssetLocation, error) {
 		runGetLocations := func(handler func() ([]*assetdelivery.AssetLocation, error)) ([]*assetdelivery.AssetLocation, error) {
 			return retry.Do(
-			retry.NewOptions(retry.Tries(3)),
-			func(try int) ([]*assetdelivery.AssetLocation, error) {
-				pauseController.WaitIfPaused()
+				retry.NewOptions(retry.Tries(3)),
+				func(try int) ([]*assetdelivery.AssetLocation, error) {
+					pauseController.WaitIfPaused()
 
-				locations, err := handler()
-				if err != nil {
-					return locations, &retry.ContinueRetry{Err: err}
-				}
-
-				for _, assetLocation := range locations {
-					errs := assetLocation.Errors
-					if errs == nil {
-						continue
+					locations, err := handler()
+					if err != nil {
+						return locations, &retry.ContinueRetry{Err: err}
 					}
-					if errs[0].Message == "Authentication required to access Asset." {
-						clientutils.GetNewCookie(ctx, r, "cookie expired")
-						return locations, &retry.ContinueRetry{Err: ErrUnauthorized}
-					}
-				}
 
-				return locations, nil
-			},
-		)
+					for _, assetLocation := range locations {
+						errs := assetLocation.Errors
+						if len(errs) == 0 {
+							continue
+						}
+						if errs[0].Message == "Authentication required to access Asset." {
+							clientutils.GetNewCookie(ctx, r, "cookie expired")
+							return locations, &retry.ContinueRetry{Err: ErrUnauthorized}
+						}
+					}
+
+					return locations, nil
+				},
+			)
 		}
 
 		handlerWithPlace, err := assetdelivery.NewBatchHandler(client, body, placeID)
@@ -443,8 +388,7 @@ func Reupload(ctx *context.Context, r *request.Request) {
 		uploadWG.Wait()
 	}
 
-	batchProcess := func(wg *sync.WaitGroup, res assetutils.AssetsInfoResult, batchSize int) {
-		defer wg.Done()
+	batchProcess := func(res assetutils.AssetsInfoResult, batchSize int) {
 		assetsInfo := res.Result
 
 		if err := res.Error; err != nil {
@@ -454,7 +398,7 @@ func Reupload(ctx *context.Context, r *request.Request) {
 
 		filteredInfo := filter(assetsInfo)
 		filteredInfoLength := len(filteredInfo)
-		idsProcessed.Add(int32(batchSize - filteredInfoLength))
+		ctx.AddProcessed(int32(batchSize - filteredInfoLength))
 		if filteredInfoLength == 0 {
 			return
 		}
@@ -490,24 +434,5 @@ func Reupload(ctx *context.Context, r *request.Request) {
 		uploadWG.Wait()
 	}
 
-	var wg sync.WaitGroup
-	tasks := assetutils.GetAssetsInfoInChunks(ctx, r)
-	wg.Add(len(tasks))
-	chunkSlots := make(chan struct{}, animationMaxParallelChunks)
-	for i, task := range tasks {
-		batchSize := 50
-		if i == len(tasks)-1 {
-			batchSize = idsToUpload % 50
-			if batchSize == 0 {
-				batchSize = 50
-			}
-		}
-
-		chunkSlots <- struct{}{}
-		go func(taskCh <-chan assetutils.AssetsInfoResult, bs int) {
-			defer func() { <-chunkSlots }()
-			batchProcess(&wg, <-taskCh, bs)
-		}(task, batchSize)
-	}
-	wg.Wait()
+	assetutils.ProcessInfoChunks(assetutils.GetAnimationInfoInChunks(ctx, r, speed), speed.Batches, batchProcess)
 }

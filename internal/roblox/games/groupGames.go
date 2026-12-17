@@ -18,10 +18,7 @@ func NewGroupGamesHandler(c *roblox.Client, groupID int64) (func() (*GamesRespon
 	}
 
 	return func() (*GamesResponse, error) {
-		req.AddCookie(&http.Cookie{
-			Name:  ".ROBLOSECURITY",
-			Value: c.Cookie,
-		})
+		c.AttachCookie(req)
 
 		resp, err := c.DoRequest(req)
 		if err != nil {

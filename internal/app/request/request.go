@@ -1,11 +1,14 @@
 package request
 
 import (
+	"fmt"
+
 	"github.com/kartFr/Asset-Reuploader/internal/roblox"
 	"github.com/kartFr/Asset-Reuploader/internal/roblox/games"
 )
 
 type RawRequest struct {
+	ResultCursor    bool    `json:"resultCursor"`
 	PlaceID         int64   `json:"placeId"`
 	CreatorID       int64   `json:"creatorId"`
 	IDs             []int64 `json:"ids"`
@@ -31,6 +34,10 @@ func FromRawRequest(c *roblox.Client, req *RawRequest) (*Request, error) {
 	placesInfo, err := games.MultiGetPlaceDetails(c, []int64{placeID})
 	if err != nil {
 		return nil, err
+	}
+
+	if len(placesInfo) == 0 || placesInfo[0].UniverseID <= 0 {
+		return nil, fmt.Errorf("no universe found for place %d", placeID)
 	}
 
 	return &Request{
